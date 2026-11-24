@@ -74,10 +74,18 @@ usvg = { path = "vendor/crates/usvg-0.48.1" }
 ratatui-image = { path = "vendor/crates/ratatui-image-8.1.1" }
 jpeg-encoder = { path = "vendor/crates/jpeg-encoder-0.7.0" }
 
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+codegen-units = 256
+incremental = true
+
 [profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
+opt-level = 2
+lto = false
+codegen-units = 16
+debug = 0
+strip = "debuginfo"
 
 [profile.release.package.write-fonts]
 opt-level = 0
