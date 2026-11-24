@@ -6,7 +6,6 @@ workflows:
     '.github/workflows/ci.yml':
         - 'actions/cache@v4.3.0'
         - 'actions/checkout@v4.4.0'
-        - 'dtolnay/rust-toolchain@master'
         - 'mozilla-actions/sccache-action@v0.0.9'
         - 'swatinem/rust-cache@v2.9.3'
         - 'taiki-e/install-action@v2.90.8'
@@ -21,11 +20,6 @@ dependencies:
         commit: 'sha1-11d5960a326750d5838078e36cf38b85af677262'
         owner_id: 44036562
         repo_id: 197814629
-    'dtolnay/rust-toolchain@master':
-        ref: 'master'
-        commit: 'sha1-df2a88e9fe4098bad09cb42c3dec7187f15861fc'
-        owner_id: 1940490
-        repo_id: 260749683
     'mozilla-actions/sccache-action@v0.0.9':
         ref: 'v0.0.9'
         commit: 'sha1-7d986dd989559c6ecdb630a3fd2557667be217ad'

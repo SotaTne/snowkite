@@ -36,7 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4.4.0
 
-      - uses: dtolnay/rust-toolchain@master
+      - name: Setup Rust toolchain
+        run: rustup show active-toolchain
 
       - uses: taiki-e/install-action@v2.90.8
         with:
@@ -62,7 +63,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4.4.0
 
-      - uses: dtolnay/rust-toolchain@master
+      - name: Setup Rust toolchain
+        run: rustup show active-toolchain
 
       - uses: taiki-e/install-action@v2.90.8
         with:
