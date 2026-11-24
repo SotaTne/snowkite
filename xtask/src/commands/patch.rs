@@ -2,8 +2,15 @@ use std::fs;
 use std::path::Path;
 
 use crate::actions::{fs as xfs, git};
+use crate::cli::{PatchArgs, PatchCommand};
 
-pub fn run(root: &Path) -> Result<(), String> {
+pub fn run(root: &Path, args: PatchArgs) -> Result<(), String> {
+    match args.command {
+        PatchCommand::Export => export(root),
+    }
+}
+
+fn export(root: &Path) -> Result<(), String> {
     let core_dir = root.join("vendor/kitesurf-core");
     if !core_dir.join(".git").exists() {
         return Err(

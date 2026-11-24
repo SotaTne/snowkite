@@ -3,19 +3,21 @@ use std::path::{Path, PathBuf};
 
 use crate::actions::{crates_io, fs as xfs, git};
 use crate::cli::SyncArgs;
-use crate::config;
+use crate::config::{self, UpstreamLock};
 
 pub fn run(root: &Path, args: SyncArgs) -> Result<(), String> {
-    let cfg = config::read_upstream(root)?;
     let cache_dir = root.join(".xtask-cache");
     let upstream_dir = cache_dir.join("kitesurf");
     let crate_cache_dir = cache_dir.join("crates");
     fs::create_dir_all(&crate_cache_dir).map_err(|e| format!("failed to create cache dir: {e}"))?;
 
-    println!("==> Syncing {} @ {}", cfg.repo, cfg.tag);
-    git::fetch_tag(&cfg.repo, &cfg.tag, &upstream_dir)?;
+    let lock = resolve_lock(root, &args, &upstream_dir)?;
 
-    println!("==> Materialising vendor/kitesurf-core");
+    println!(
+        "==> Materialising vendor/kitesurf-core ({} @ {})",
+        lock.tag,
+        &lock.commit[..12]
+    );
     sync_kitesurf_core(root, &upstream_dir)?;
 
     println!("==> Materialising vendor/crates/* from upstream scripts/patches/");
@@ -27,10 +29,57 @@ pub fn run(root: &Path, args: SyncArgs) -> Result<(), String> {
     }
 
     println!(
-        "Done! Synced kitesurf @ {} ({count} vendor crates materialised).",
-        cfg.tag
+        "Synced {} @ {} ({count} vendor crates materialised).",
+        lock.tag,
+        &lock.commit[..12]
     );
     Ok(())
+}
+
+fn resolve_lock(root: &Path, args: &SyncArgs, upstream_dir: &Path) -> Result<UpstreamLock, String> {
+    if args.frozen {
+        let lock = config::read_lock(root)?
+            .ok_or("upstream.lock is required with --frozen; run `cargo xtask lock`")?;
+        let commit = git::fetch_tag(&lock.repo, &lock.tag, upstream_dir)?;
+        if commit != lock.commit {
+            return Err(format!(
+                "tag `{}` resolved to {commit}, expected locked commit {}",
+                lock.tag, lock.commit
+            ));
+        }
+        return Ok(lock);
+    }
+
+    let cfg = config::read_upstream(root)?;
+    let commit = git::fetch_tag(&cfg.repo, &cfg.tag, upstream_dir)?;
+    let resolved = UpstreamLock {
+        repo: cfg.repo,
+        tag: cfg.tag,
+        commit,
+    };
+
+    if args.locked {
+        let existing =
+            config::read_lock(root)?.ok_or("upstream.lock is missing; run `cargo xtask lock`")?;
+        if existing != resolved {
+            return Err(format!(
+                "upstream.lock is out of sync with upstream.toml (locked {} @ {}, resolved {} @ {}); run `cargo xtask lock`",
+                existing.tag, existing.commit, resolved.tag, resolved.commit
+            ));
+        }
+        return Ok(existing);
+    }
+
+    // Default (`uv sync` semantics): keep upstream.lock up to date with upstream.toml.
+    if config::read_lock(root)?.as_ref() != Some(&resolved) {
+        config::write_lock(root, &resolved)?;
+        println!(
+            "==> Updated upstream.lock ({} @ {})",
+            resolved.tag,
+            &resolved.commit[..12]
+        );
+    }
+    Ok(resolved)
 }
 
 fn sync_kitesurf_core(root: &Path, upstream_dir: &Path) -> Result<(), String> {

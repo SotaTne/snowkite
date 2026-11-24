@@ -72,7 +72,7 @@ jobs:
           path: |
             .xtask-cache
             vendor
-          key: upstream-${{ runner.os }}-${{ hashFiles('upstream.toml', 'patches/**') }}
+          key: upstream-${{ runner.os }}-${{ hashFiles('upstream.toml', 'upstream.lock', 'patches/**') }}
           restore-keys: |
             upstream-${{ runner.os }}-
 
@@ -83,11 +83,14 @@ jobs:
           workspaces: |
             .
             xtask
-          key: ${{ hashFiles('upstream.toml', 'patches/**') }}
+          key: ${{ hashFiles('upstream.toml', 'upstream.lock', 'patches/**') }}
+
+      - name: Verify upstream.lock
+        run: cargo xtask lock --check
 
       - name: Sync upstream Kitesurf & vendor crates
         if: steps.upstream-cache.outputs.cache-hit != 'true'
-        run: cargo xtask sync --skip-tests
+        run: cargo xtask sync --locked --skip-tests
 
       - name: Upstream sync status
         run: cargo xtask status

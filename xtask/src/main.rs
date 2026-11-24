@@ -23,8 +23,9 @@ fn main() -> ExitCode {
 fn dispatch(cli: Cli) -> Result<(), String> {
     let root = config::repo_root()?;
     match cli.command {
+        Command::Lock(args) => commands::lock::run(&root, args),
         Command::Sync(args) => commands::sync::run(&root, args),
-        Command::ExportPatches => commands::export_patches::run(&root),
+        Command::Patch(args) => commands::patch::run(&root, args),
         Command::Status => commands::status::run(&root),
     }
 }

@@ -1,11 +1,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::process::{run_cmd, run_cmd_env};
 
 const SYNTHETIC_DATE: &str = "2026-01-01T00:00:00Z";
 
-pub fn fetch_tag(repo: &str, tag: &str, target_dir: &Path) -> Result<(), String> {
+/// Fetch `tag` from `repo` into `target_dir` and return its exact 40-char commit SHA.
+pub fn fetch_tag(repo: &str, tag: &str, target_dir: &Path) -> Result<String, String> {
     if !target_dir.join(".git").exists() {
         if target_dir.exists() {
             fs::remove_dir_all(target_dir)
@@ -23,15 +25,31 @@ pub fn fetch_tag(repo: &str, tag: &str, target_dir: &Path) -> Result<(), String>
                 target_dir.to_str().unwrap(),
             ],
             None,
-        )
+        )?;
     } else {
         run_cmd(
             "git",
             &["fetch", "--depth", "1", "origin", "tag", tag],
             Some(target_dir),
         )?;
-        run_cmd("git", &["checkout", "-f", "FETCH_HEAD"], Some(target_dir))
+        run_cmd("git", &["checkout", "-f", "FETCH_HEAD"], Some(target_dir))?;
     }
+    rev_parse_head(target_dir)
+}
+
+pub fn rev_parse_head(dir: &Path) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(dir)
+        .output()
+        .map_err(|e| format!("failed to spawn `git rev-parse HEAD`: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "`git rev-parse HEAD` failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 pub fn init_base(dir: &Path, tag: &str) -> Result<(), String> {
