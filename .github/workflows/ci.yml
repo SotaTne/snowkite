@@ -102,7 +102,7 @@ jobs:
 
       - name: Invalidate stale v8 build script stamp if gn_out cache missed
         if: steps.rusty-v8-cache.outputs.cache-hit != 'true'
-        run: rm -rf target/ci/build/v8-*
+        run: rm -rf target/ci/build/v8-* target/ci/.fingerprint/v8-*
 
       # Layer 3: Content-addressed rustc compilation cache (survives vendor/ mtime changes).
       - uses: mozilla-actions/sccache-action@v0.0.9
