@@ -17,7 +17,7 @@ pub enum Command {
     /// Resolve upstream.toml and write (or check) upstream.lock.
     Lock(LockArgs),
 
-    /// Materialise vendor/kitesurf-core, vendor/crates/*, and tests/upstream/ from upstream.lock.
+    /// Materialise vendor/kitesurf-core, vendor/crates/*, and vendor/tests/ from upstream.lock.
     Sync(SyncArgs),
 
     /// Manage Snowkite's patch series against kitesurf-core.

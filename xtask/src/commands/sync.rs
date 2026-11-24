@@ -24,7 +24,7 @@ pub fn run(root: &Path, args: SyncArgs) -> Result<(), String> {
     let count = sync_vendor_crates(root, &upstream_dir, &crate_cache_dir)?;
 
     if !args.skip_tests {
-        println!("==> Syncing upstream Playwright test expectations -> tests/upstream/");
+        println!("==> Syncing upstream Playwright test assets -> vendor/tests/");
         sync_upstream_tests(root, &upstream_dir)?;
     }
 
@@ -162,7 +162,7 @@ fn sync_vendor_crates(
 }
 
 fn sync_upstream_tests(root: &Path, upstream_dir: &Path) -> Result<(), String> {
-    let dst = root.join("tests/upstream");
+    let dst = root.join("vendor/tests");
     fs::create_dir_all(&dst).map_err(|e| format!("failed to create {}: {e}", dst.display()))?;
 
     for file in ["pw-tests.json", "pw-expectations.json"] {
