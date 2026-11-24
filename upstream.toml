@@ -1,0 +1,5 @@
+# Upstream Kitesurf release pin.
+# Bump `tag` and run `cargo xtask sync` to update vendored core, crate patches,
+# and upstream Playwright test expectations.
+repo = "https://github.com/cloudflare/kitesurf.git"
+tag = "2026.11.12"

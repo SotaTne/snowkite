@@ -1,0 +1,6 @@
+/target
+/xtask/target
+/vendor
+/.xtask-cache
+*.swp
+.DS_Store

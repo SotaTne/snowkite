@@ -1,0 +1,12 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone from the root workspace so `cargo xtask sync` works on a fresh clone
+# before `vendor/kitesurf-core` and `vendor/crates/*` are materialised.
+[workspace]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
