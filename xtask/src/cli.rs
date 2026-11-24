@@ -17,13 +17,13 @@ pub enum Command {
     /// Resolve upstream.toml and write (or check) upstream.lock.
     Lock(LockArgs),
 
-    /// Materialise vendor/kitesurf-core, vendor/crates/*, and vendor/tests/ from upstream.lock.
+    /// Materialise targets declared in upstream.toml using upstream.lock.
     Sync(SyncArgs),
 
-    /// Manage Snowkite's patch series against kitesurf-core.
+    /// Manage Snowkite's patch series against patched upstream targets.
     Patch(PatchArgs),
 
-    /// Show pinned upstream tag, lockfile state, and local vendor status.
+    /// Show pinned upstream tag, lockfile state, and local target status.
     Status,
 }
 
@@ -44,9 +44,9 @@ pub struct SyncArgs {
     #[arg(long, conflicts_with = "locked")]
     pub frozen: bool,
 
-    /// Skip syncing upstream Playwright test expectations.
-    #[arg(long)]
-    pub skip_tests: bool,
+    /// Sync only the specified target name(s) from upstream.toml (can be repeated).
+    #[arg(long = "only", value_name = "TARGET")]
+    pub only: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -57,8 +57,11 @@ pub struct PatchArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum PatchCommand {
-    /// Export commits from vendor/kitesurf-core (upstream-base..HEAD) to patches/kitesurf-core/.
-    Export,
+    /// Export commits (upstream-base..HEAD) from patched target(s) to their configured patches dir.
+    Export {
+        /// Specific target name to export (defaults to all targets with `patches` configured).
+        target: Option<String>,
+    },
 }
 
 #[cfg(test)]

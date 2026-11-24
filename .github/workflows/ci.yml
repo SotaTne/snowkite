@@ -90,7 +90,7 @@ jobs:
 
       - name: Sync upstream Kitesurf & vendor crates
         if: steps.upstream-cache.outputs.cache-hit != 'true'
-        run: cargo xtask sync --locked --skip-tests
+        run: cargo xtask sync --locked
 
       - name: Upstream sync status
         run: cargo xtask status
