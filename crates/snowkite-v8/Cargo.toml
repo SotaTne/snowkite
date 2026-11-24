@@ -8,3 +8,6 @@ description = "V8 JavaScript runtime and kitesurf-core DOM bridge for Snowkite."
 [dependencies]
 v8 = "152.2.0"
 kitesurf-core = { path = "../../vendor/kitesurf-core", default-features = false, features = ["native-host", "blitz", "pdf"] }
+
+[lints]
+workspace = true

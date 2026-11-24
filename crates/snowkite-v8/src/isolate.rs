@@ -43,12 +43,13 @@ impl JsRuntime {
 
         let dom = Rc::new(dom);
         let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+        isolate.set_slot(Rc::clone(&dom));
 
         let context = {
             v8::scope!(let handle_scope, &mut isolate);
             let context = v8::Context::new(handle_scope, Default::default());
             let scope = &mut v8::ContextScope::new(handle_scope, context);
-            bridge::install_core_bridge(scope, Rc::clone(&dom));
+            bridge::install_core_bridge(scope);
             v8::Global::new(scope, context)
         };
 
