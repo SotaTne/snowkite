@@ -1,5 +1,24 @@
 # Upstream Kitesurf tracking configuration.
 # Run `cargo xtask lock` to update upstream.lock, and `cargo xtask sync` to materialise vendor/.
+#
+# Schema:
+#   [upstream]
+#     repo      : string   (required) Upstream git repository URL
+#     tag       : string   (required) Upstream release tag
+#     cache_dir : string   (default: ".xtask-cache")
+#
+#   [vendor]
+#     dir         : string (default: "vendor")  Default destination root (<dir>/<name>)
+#     patches_dir : string (default: "patches") Auto-applies <patches_dir>/<name>/*.patch
+#
+#   [vendor.copy.<name>]
+#     from    : string | string[] (required) Upstream dir path or list of file paths
+#     to      : string            (default: "<vendor.dir>/<name>")
+#     exclude : string[]          (default: []) Dir/file names to skip when copying a dir
+#
+#   [vendor.patched-crates-io.<name>]
+#     from : string (required) Upstream dir containing <crate>-<version>/*.patch series
+#     to   : string (default: "<vendor.dir>/<name>")
 
 [upstream]
 repo = "https://github.com/cloudflare/kitesurf.git"
@@ -10,14 +29,11 @@ cache_dir = ".xtask-cache"
 dir = "vendor"
 patches_dir = "patches"
 
-# Upstream paths copied into `<vendor.dir>/<name>` (or `to` when overridden).
-# Any patches placed in `<vendor.patches_dir>/<name>/*.patch` are applied automatically.
 [vendor.copy]
 kitesurf-core      = { from = "packages/core", exclude = [".cargo", "target", "pkg"] }
 dom-shim           = { from = "packages/dom-shim", exclude = ["node_modules", "dist"] }
 tests              = { from = ["tests/pw-tests.json", "tests/pw-expectations.json"] }
 playwright-patches = { from = "scripts/patches/playwright", to = "vendor/tests/playwright-patches" }
 
-# Upstream git-format-patch series applied onto pristine crates.io tarballs into `<vendor.dir>/<name>` (or `to`).
 [vendor.patched-crates-io]
 crates = { from = "scripts/patches" }
