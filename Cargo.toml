@@ -2,7 +2,10 @@
 resolver = "2"
 members = [
     "vendor/kitesurf-core",
-    "crates/snowkite-v8",
+    "crates/*",
+]
+default-members = [
+    "crates/*",
 ]
 exclude = [
     "xtask",
