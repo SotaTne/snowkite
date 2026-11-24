@@ -1,0 +1,10 @@
+[package]
+name = "snowkite-v8"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "V8 JavaScript runtime and kitesurf-core DOM bridge for Snowkite."
+
+[dependencies]
+v8 = "152.2.0"
+kitesurf-core = { path = "../../vendor/kitesurf-core", default-features = false, features = ["native-host", "blitz", "pdf"] }

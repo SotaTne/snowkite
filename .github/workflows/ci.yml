@@ -110,6 +110,21 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
         run: cargo check --profile ci -p kitesurf-core --no-default-features --features "native-host,blitz,pdf"
 
+      - name: Format check (snowkite-v8)
+        run: cargo fmt -p snowkite-v8 --check
+
+      - name: Clippy (snowkite-v8)
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo clippy --profile ci -p snowkite-v8 --no-deps --all-targets -- -D warnings
+
+      - name: Test (snowkite-v8)
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo nextest run --cargo-profile ci -p snowkite-v8
+
       - name: sccache stats
         if: always()
         run: sccache --show-stats
