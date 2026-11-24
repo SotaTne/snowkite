@@ -91,6 +91,19 @@ jobs:
             xtask
           cache-on-failure: true
 
+      # rusty_v8 stores librusty_v8.a in target/<profile>/gn_out, which rust-cache prunes.
+      # Placed AFTER rust-cache so post-job saves gn_out BEFORE rust-cache cleans target/.
+      - name: Cache rusty_v8 static library
+        id: rusty-v8-cache
+        uses: actions/cache@v4.3.0
+        with:
+          path: target/ci/gn_out
+          key: rusty-v8-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Invalidate stale v8 build script stamp if gn_out cache missed
+        if: steps.rusty-v8-cache.outputs.cache-hit != 'true'
+        run: rm -rf target/ci/build/v8-*
+
       # Layer 3: Content-addressed rustc compilation cache (survives vendor/ mtime changes).
       - uses: mozilla-actions/sccache-action@v0.0.9
 
