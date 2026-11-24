@@ -12,11 +12,12 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
 
 jobs:
   lockfile:
     name: Verify actions.lock
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
     steps:
@@ -30,41 +31,47 @@ jobs:
           gh actions-lock --verify
 
   xtask:
-    name: xtask (fmt / test / clippy)
-    runs-on: ubuntu-latest
+    name: xtask (fmt / nextest / clippy)
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4.4.0
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust toolchain
+        run: rustup show active-toolchain
+
+      - uses: taiki-e/install-action@v2.90.8
         with:
-          components: clippy, rustfmt
+          tool: cargo-nextest, mold
 
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: xtask
+          cache-on-failure: true
 
       - name: Format check
         run: cargo fmt --manifest-path xtask/Cargo.toml --check
 
       - name: Test xtask
-        run: cargo test --manifest-path xtask/Cargo.toml
+        run: cargo nextest run --manifest-path xtask/Cargo.toml
 
       - name: Clippy xtask
         run: cargo clippy --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
 
   core-native:
     name: Native build (kitesurf-core)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4.4.0
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust toolchain
+        run: rustup show active-toolchain
 
-      # Layer 1: Cache both the upstream git/crate download cache (`.xtask-cache`)
-      # and the materialised `vendor/` tree.
-      # - Exact hit (same upstream.toml + patches/**): skips `cargo xtask sync` completely.
-      # - Prefix hit (restore-keys): reuses `.xtask-cache/kitesurf` & `.xtask-cache/crates`
-      #   so only the delta tag and newly bumped crates are fetched.
+      - uses: taiki-e/install-action@v2.90.8
+        with:
+          tool: cargo-nextest, mold
+
+      # Layer 1: Upstream git/crates download cache (`.xtask-cache`) + materialised `vendor/`.
+      # Keyed on upstream.lock + patches/** so comment edits in upstream.toml do not bust the cache.
       - name: Cache upstream sync (.xtask-cache & vendor)
         id: upstream-cache
         uses: actions/cache@v4.3.0
@@ -72,18 +79,20 @@ jobs:
           path: |
             .xtask-cache
             vendor
-          key: upstream-${{ runner.os }}-${{ hashFiles('upstream.toml', 'upstream.lock', 'patches/**') }}
+          key: upstream-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream.lock', 'patches/**') }}
           restore-keys: |
-            upstream-${{ runner.os }}-
+            upstream-${{ runner.os }}-${{ runner.arch }}-
 
-      # Layer 2: Cache Cargo registry, git deps, and compiled artifacts for both
-      # the root workspace and standalone `xtask`.
+      # Layer 2: Cargo registry and compiled artifacts cache.
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: |
             .
             xtask
-          key: ${{ hashFiles('upstream.toml', 'upstream.lock', 'patches/**') }}
+          cache-on-failure: true
+
+      # Layer 3: Content-addressed rustc compilation cache (survives vendor/ mtime changes).
+      - uses: mozilla-actions/sccache-action@v0.0.9
 
       - name: Verify upstream.lock
         run: cargo xtask lock --check
@@ -95,5 +104,12 @@ jobs:
       - name: Upstream sync status
         run: cargo xtask status
 
-      - name: Check kitesurf-core (native-host)
-        run: cargo check -p kitesurf-core --no-default-features --features "native-host,blitz,pdf"
+      - name: Check kitesurf-core (native-host, ci profile)
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo check --profile ci -p kitesurf-core --no-default-features --features "native-host,blitz,pdf"
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
