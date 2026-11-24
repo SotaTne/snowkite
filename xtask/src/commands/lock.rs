@@ -6,15 +6,17 @@ use crate::cli::LockArgs;
 use crate::config::{self, UpstreamLock};
 
 pub fn run(root: &Path, args: LockArgs) -> Result<(), String> {
-    let cfg = config::read_upstream(root)?;
-    let upstream_dir = root.join(".xtask-cache/kitesurf");
-    fs::create_dir_all(root.join(".xtask-cache"))
-        .map_err(|e| format!("failed to create cache dir: {e}"))?;
+    let manifest = config::read_upstream(root)?;
+    let src = &manifest.upstream;
+    let cache_dir = root.join(&src.cache_dir);
+    let upstream_dir = cache_dir.join("kitesurf");
+    fs::create_dir_all(&cache_dir).map_err(|e| format!("failed to create cache dir: {e}"))?;
 
-    let commit = git::fetch_tag(&cfg.repo, &cfg.tag, &upstream_dir)?;
+    let commit = git::fetch_tag(&src.repo, &src.tag, &upstream_dir)?;
     let resolved = UpstreamLock {
-        repo: cfg.repo,
-        tag: cfg.tag,
+        version: 1,
+        repo: src.repo.clone(),
+        tag: src.tag.clone(),
         commit,
     };
 

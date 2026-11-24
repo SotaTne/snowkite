@@ -1,5 +1,23 @@
-# Upstream Kitesurf release pin.
-# Bump `tag` and run `cargo xtask sync` to update vendored core, crate patches,
-# and upstream Playwright test expectations.
+# Upstream Kitesurf tracking configuration.
+# Run `cargo xtask lock` to update upstream.lock, and `cargo xtask sync` to materialise vendor/.
+
+[upstream]
 repo = "https://github.com/cloudflare/kitesurf.git"
 tag = "2026.11.12"
+cache_dir = ".xtask-cache"
+
+[vendor]
+dir = "vendor"
+patches_dir = "patches"
+
+# Upstream paths copied into `<vendor.dir>/<name>` (or `to` when overridden).
+# Any patches placed in `<vendor.patches_dir>/<name>/*.patch` are applied automatically.
+[vendor.copy]
+kitesurf-core      = { from = "packages/core", exclude = [".cargo", "target", "pkg"] }
+dom-shim           = { from = "packages/dom-shim", exclude = ["node_modules", "dist"] }
+tests              = { from = ["tests/pw-tests.json", "tests/pw-expectations.json"] }
+playwright-patches = { from = "scripts/patches/playwright", to = "vendor/tests/playwright-patches" }
+
+# Upstream git-format-patch series applied onto pristine crates.io tarballs into `<vendor.dir>/<name>` (or `to`).
+[vendor.patched-crates-io]
+crates = { from = "scripts/patches" }
