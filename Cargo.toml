@@ -1,0 +1,94 @@
+[workspace]
+resolver = "2"
+members = [
+    "vendor/kitesurf-core",
+]
+exclude = [
+    "xtask",
+]
+
+[workspace.lints.clippy]
+mod_module_files = "warn"
+
+# Mirrors cloudflare/kitesurf workspace dependencies (adjusted for native builds).
+[workspace.dependencies]
+anyrender = { version = "0.14", default-features = false }
+anyrender_vello_cpu = { version = "0.18", default-features = false }
+vello_cpu = { version = "0.3", default-features = false, features = [
+    "std",
+    "text",
+    "u8_pipeline",
+    "poly-pnorm",
+] }
+peniko = { version = "0.6", default-features = false }
+kurbo = { version = "0.13", default-features = false }
+skrifa = "0.44"
+krilla = { version = "0.8", default-features = false, features = ["raster-images", "simple-text"] }
+image = { version = "=0.25.6", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+jpeg-encoder = { version = "=0.7.0", default-features = false }
+png = { version = "0.18", default-features = false }
+fdeflate = "0.3.7"
+crc32fast = "1"
+wuff = "0.2"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+smallvec = "1"
+serde_json = "1"
+
+wasm-bindgen = "=0.2.127"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-core = { version = "0.1", default-features = false }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+tracing-opentelemetry = { version = "0.33", default-features = false }
+opentelemetry = { version = "0.32", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.32", default-features = false, features = ["trace"] }
+getrandom = { version = "0.2" }
+getrandom_03 = { package = "getrandom", version = "0.3" }
+boa_engine = { version = "0.22", default-features = false, features = ["annex-b"] }
+
+# Materialised by `cargo xtask sync` from upstream scripts/patches/*.
+[patch.crates-io]
+vello_cpu = { path = "vendor/crates/vello_cpu-0.3.0" }
+vello_common = { path = "vendor/crates/vello_common-0.3.0" }
+parley = { path = "vendor/crates/parley-0.12.0" }
+parley_engine = { path = "vendor/crates/parley_engine-0.12.0" }
+blitz-dom = { path = "vendor/crates/blitz-dom-0.3.0-beta.4" }
+blitz-paint = { path = "vendor/crates/blitz-paint-0.3.0-beta.4" }
+blitz-html = { path = "vendor/crates/blitz-html-0.3.0-beta.4" }
+blitz-traits = { path = "vendor/crates/blitz-traits-0.3.0-beta.4" }
+anyrender = { path = "vendor/crates/anyrender-0.14.0" }
+anyrender_svg = { path = "vendor/crates/anyrender_svg-0.15.0" }
+anyrender_vello_cpu = { path = "vendor/crates/anyrender_vello_cpu-0.18.0" }
+taffy = { path = "vendor/crates/taffy-0.15.0" }
+stylo_taffy = { path = "vendor/crates/stylo_taffy-0.3.0-beta.4" }
+stylo = { path = "vendor/crates/stylo-0.22.0" }
+selectors = { path = "vendor/crates/selectors-0.41.0" }
+boa_ast = { path = "vendor/crates/boa_ast-0.22.0" }
+boa_interner = { path = "vendor/crates/boa_interner-0.22.0" }
+boa_gc = { path = "vendor/crates/boa_gc-0.22.0" }
+boa_engine = { path = "vendor/crates/boa_engine-0.22.0" }
+boa_parser = { path = "vendor/crates/boa_parser-0.22.0" }
+usvg = { path = "vendor/crates/usvg-0.48.1" }
+ratatui-image = { path = "vendor/crates/ratatui-image-8.1.1" }
+jpeg-encoder = { path = "vendor/crates/jpeg-encoder-0.7.0" }
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+codegen-units = 256
+incremental = true
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[profile.release.package.write-fonts]
+opt-level = 0
+
+[profile.release-fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16
