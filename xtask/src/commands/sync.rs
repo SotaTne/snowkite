@@ -34,7 +34,7 @@ pub fn run(root: &Path, args: SyncArgs) -> Result<(), String> {
         let dest = manifest.vendor.resolve_copy_dest(name, entry);
         let patches_dir = manifest.vendor.resolve_patches_dir(name);
         println!("==> [{name}] -> {}", dest.display());
-        sync_copy(root, &upstream_dir, entry, &dest, &patches_dir)?;
+        sync_copy(root, &upstream_dir, name, entry, &dest, &patches_dir)?;
         synced += 1;
     }
 
@@ -110,6 +110,7 @@ fn resolve_lock(
 fn sync_copy(
     root: &Path,
     upstream_dir: &Path,
+    name: &str,
     entry: &CopyEntry,
     dest: &Path,
     patches_dir: &Path,
@@ -121,6 +122,13 @@ fn sync_copy(
 
     let patches = xfs::list_patches(&root.join(patches_dir))?;
     if !patches.is_empty() {
+        if !entry.allow_patches {
+            return Err(format!(
+                "found {} patch(es) in {} for `{name}`, but `allow_patches` is false in upstream.toml",
+                patches.len(),
+                patches_dir.display()
+            ));
+        }
         let dst_abs = root.join(dest);
         git::init_base(&dst_abs, "upstream-base")?;
         println!(
@@ -232,4 +240,191 @@ fn sync_crates_io_patches(
 
     println!("    Materialised {count} crate(s).");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_workspace(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "snowkite-xtask-sync-{label}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn sync_copy_copies_dir_respecting_exclude() {
+        let root = temp_workspace("dir-exclude");
+        let upstream = root.join("upstream");
+        fs::create_dir_all(upstream.join("pkg/src")).unwrap();
+        fs::create_dir_all(upstream.join("pkg/node_modules")).unwrap();
+        fs::write(upstream.join("pkg/src/index.ts"), "export const x = 1;\n").unwrap();
+        fs::write(upstream.join("pkg/node_modules/skip.js"), "ignored\n").unwrap();
+
+        let entry = CopyEntry {
+            from: CopySource::Dir(PathBuf::from("pkg")),
+            to: None,
+            exclude: vec!["node_modules".into()],
+            allow_patches: false,
+        };
+
+        sync_copy(
+            &root,
+            &upstream,
+            "dom-shim",
+            &entry,
+            Path::new("vendor/dom-shim"),
+            Path::new("patches/dom-shim"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join("vendor/dom-shim/src/index.ts")).unwrap(),
+            "export const x = 1;\n"
+        );
+        assert!(!root.join("vendor/dom-shim/node_modules").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_copy_copies_files_and_errors_on_missing() {
+        let root = temp_workspace("files");
+        let upstream = root.join("upstream");
+        fs::create_dir_all(upstream.join("tests")).unwrap();
+        fs::write(upstream.join("tests/a.json"), "{}\n").unwrap();
+
+        let ok_entry = CopyEntry {
+            from: CopySource::Files(vec![PathBuf::from("tests/a.json")]),
+            to: None,
+            exclude: vec![],
+            allow_patches: false,
+        };
+        sync_copy(
+            &root,
+            &upstream,
+            "tests",
+            &ok_entry,
+            Path::new("vendor/tests"),
+            Path::new("patches/tests"),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("vendor/tests/a.json")).unwrap(),
+            "{}\n"
+        );
+
+        let missing_entry = CopyEntry {
+            from: CopySource::Files(vec![PathBuf::from("tests/missing.json")]),
+            to: None,
+            exclude: vec![],
+            allow_patches: false,
+        };
+        let err = sync_copy(
+            &root,
+            &upstream,
+            "tests",
+            &missing_entry,
+            Path::new("vendor/tests"),
+            Path::new("patches/tests"),
+        )
+        .unwrap_err();
+        assert!(err.contains("upstream file not found"), "got: {err}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_copy_rejects_patches_when_allow_patches_is_false() {
+        let root = temp_workspace("reject-patch");
+        let upstream = root.join("upstream");
+        fs::create_dir_all(upstream.join("pkg")).unwrap();
+        fs::write(upstream.join("pkg/a.txt"), "hello\n").unwrap();
+        fs::create_dir_all(root.join("patches/dom-shim")).unwrap();
+        fs::write(
+            root.join("patches/dom-shim/0001-forbidden.patch"),
+            "diff --git a/a.txt b/a.txt\n",
+        )
+        .unwrap();
+
+        let entry = CopyEntry {
+            from: CopySource::Dir(PathBuf::from("pkg")),
+            to: None,
+            exclude: vec![],
+            allow_patches: false,
+        };
+        let err = sync_copy(
+            &root,
+            &upstream,
+            "dom-shim",
+            &entry,
+            Path::new("vendor/dom-shim"),
+            Path::new("patches/dom-shim"),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("allow_patches") && err.contains("dom-shim"),
+            "unexpected error: {err}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_copy_applies_patches_when_allow_patches_is_true() {
+        let root = temp_workspace("apply-patch");
+        let upstream = root.join("upstream");
+        fs::create_dir_all(upstream.join("pkg")).unwrap();
+        fs::write(upstream.join("pkg/hello.txt"), "hello\n").unwrap();
+
+        fs::create_dir_all(root.join("patches/core")).unwrap();
+        fs::write(
+            root.join("patches/core/0001-update-hello.patch"),
+            "\
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Snowkite Test <test@snowkite.local>
+Date: Tue, 24 Nov 2026 00:00:00 +0000
+Subject: [PATCH] update hello
+
+---
+ hello.txt | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/hello.txt b/hello.txt
+--- a/hello.txt
++++ b/hello.txt
+@@ -1 +1 @@
+-hello
++hello snowkite
+",
+        )
+        .unwrap();
+
+        let entry = CopyEntry {
+            from: CopySource::Dir(PathBuf::from("pkg")),
+            to: None,
+            exclude: vec![],
+            allow_patches: true,
+        };
+        sync_copy(
+            &root,
+            &upstream,
+            "core",
+            &entry,
+            Path::new("vendor/core"),
+            Path::new("patches/core"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join("vendor/core/hello.txt")).unwrap(),
+            "hello snowkite\n"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

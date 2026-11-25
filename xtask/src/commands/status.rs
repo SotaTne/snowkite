@@ -26,12 +26,13 @@ pub fn run(root: &Path) -> Result<(), String> {
         }
     }
 
+    let mut disallowed_patches = Vec::new();
     println!("Vendor entries:");
     for (name, entry) in &manifest.vendor.copy {
         let dest_rel = manifest.vendor.resolve_copy_dest(name, entry);
         let dest_abs = root.join(&dest_rel);
-        let patch_count =
-            xfs::list_patches(&root.join(manifest.vendor.resolve_patches_dir(name)))?.len();
+        let patches_rel = manifest.vendor.resolve_patches_dir(name);
+        let patch_count = xfs::list_patches(&root.join(&patches_rel))?.len();
         let base = match &entry.from {
             CopySource::Dir(_) => {
                 if dest_abs.exists() {
@@ -48,12 +49,25 @@ pub fn run(root: &Path) -> Result<(), String> {
                 format!("{present}/{} files", files.len())
             }
         };
-        let state = if patch_count > 0 {
+        let state = if patch_count > 0 && !entry.allow_patches {
+            disallowed_patches.push(format!(
+                "`{name}` has {patch_count} patch(es) in {}, but `allow_patches` is false",
+                patches_rel.display()
+            ));
+            format!("{base}, {patch_count} DISALLOWED")
+        } else if patch_count > 0 {
             format!("{base}, {patch_count} patch(es)")
         } else {
             base
         };
         println!("  - {name:<18} {state:<18} ({})", dest_rel.display());
+    }
+
+    if !disallowed_patches.is_empty() {
+        return Err(format!(
+            "disallowed vendor patches detected:\n  - {}",
+            disallowed_patches.join("\n  - ")
+        ));
     }
 
     for (name, patched) in &manifest.vendor.patched_crates_io {
@@ -72,4 +86,42 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_fails_when_disallowed_patch_exists() {
+        let dir =
+            std::env::temp_dir().join(format!("snowkite-xtask-status-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("patches/dom-shim")).unwrap();
+        fs::write(
+            dir.join("upstream.toml"),
+            r#"
+[upstream]
+repo = "https://example.com/repo.git"
+tag = "v1.0.0"
+
+[vendor.copy]
+dom-shim = { from = "packages/dom-shim" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("patches/dom-shim/0001-forbidden.patch"),
+            "diff --git a/a b/a\n",
+        )
+        .unwrap();
+
+        let err = run(&dir).unwrap_err();
+        assert!(
+            err.contains("disallowed vendor patches") && err.contains("dom-shim"),
+            "unexpected error: {err}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
