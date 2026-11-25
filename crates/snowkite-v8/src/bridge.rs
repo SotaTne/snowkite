@@ -65,14 +65,19 @@ fn arg_u32(
     args.get(idx).uint32_value(scope).unwrap_or(0)
 }
 
+fn set_string(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>, value: &str) {
+    if let Some(val) = v8::String::new(scope, value) {
+        rv.set(val.into());
+    }
+}
+
 fn cb_title(
     scope: &mut v8::PinScope<'_, '_>,
     _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
     let dom = dom_from_scope(scope);
-    let val = v8::String::new(scope, &dom.title()).unwrap();
-    rv.set(val.into());
+    set_string(scope, &mut rv, &dom.title());
 }
 
 fn cb_base_url(
@@ -81,8 +86,7 @@ fn cb_base_url(
     mut rv: v8::ReturnValue<'_>,
 ) {
     let dom = dom_from_scope(scope);
-    let val = v8::String::new(scope, &dom.base_url()).unwrap();
-    rv.set(val.into());
+    set_string(scope, &mut rv, &dom.base_url());
 }
 
 fn cb_get_element_by_id(
@@ -178,8 +182,7 @@ fn cb_outer_html(
     let dom = dom_from_scope(scope);
     let node_id = arg_u32(scope, &args, 0);
     let html = dom.outer_html(node_id);
-    let val = v8::String::new(scope, &html).unwrap();
-    rv.set(val.into());
+    set_string(scope, &mut rv, &html);
 }
 
 fn cb_inner_html(
@@ -190,6 +193,5 @@ fn cb_inner_html(
     let dom = dom_from_scope(scope);
     let node_id = arg_u32(scope, &args, 0);
     let html = dom.inner_html(node_id);
-    let val = v8::String::new(scope, &html).unwrap();
-    rv.set(val.into());
+    set_string(scope, &mut rv, &html);
 }
