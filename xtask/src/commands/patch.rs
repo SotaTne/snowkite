@@ -36,6 +36,12 @@ fn export(root: &Path, filter: Option<&str>) -> Result<(), String> {
     }
 
     for (name, entry) in targets {
+        if !entry.allow_patches {
+            return Err(format!(
+                "cannot export patches for `{name}`: `allow_patches` is false in upstream.toml"
+            ));
+        }
+
         let dest_rel = manifest.vendor.resolve_copy_dest(name, entry);
         let dest_abs = root.join(&dest_rel);
         if !dest_abs.join(".git").exists() {
@@ -64,4 +70,39 @@ fn export(root: &Path, filter: Option<&str>) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_export_rejects_copy_only_entry() {
+        let dir = std::env::temp_dir().join(format!(
+            "snowkite-xtask-patch-export-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("upstream.toml"),
+            r#"
+[upstream]
+repo = "https://example.com/repo.git"
+tag = "v1.0.0"
+
+[vendor.copy]
+dom-shim = { from = "packages/dom-shim" }
+"#,
+        )
+        .unwrap();
+
+        let err = export(&dir, Some("dom-shim")).unwrap_err();
+        assert!(
+            err.contains("allow_patches"),
+            "expected allow_patches error, got: {err}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

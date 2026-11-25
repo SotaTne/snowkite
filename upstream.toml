@@ -12,9 +12,10 @@
 #     patches_dir : string (default: "patches") Auto-applies <patches_dir>/<name>/*.patch
 #
 #   [vendor.copy.<name>]
-#     from    : string | string[] (required) Upstream dir path or list of file paths
-#     to      : string            (default: "<vendor.dir>/<name>")
-#     exclude : string[]          (default: []) Dir/file names to skip when copying a dir
+#     from          : string | string[] (required) Upstream dir path or list of file paths
+#     to            : string            (default: "<vendor.dir>/<name>")
+#     exclude       : string[]          (default: []) Dir/file names to skip when copying a dir
+#     allow_patches : bool              (default: false) Reject <patches_dir>/<name>/*.patch unless true
 #
 #   [vendor.patched-crates-io.<name>]
 #     from : string (required) Upstream dir containing <crate>-<version>/*.patch series
