@@ -79,7 +79,7 @@ jobs:
           path: |
             .xtask-cache
             vendor
-          key: upstream-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream.lock', 'patches/**') }}
+          key: upstream-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream.toml', 'upstream.lock', 'patches/**') }}
           restore-keys: |
             upstream-${{ runner.os }}-${{ runner.arch }}-
 

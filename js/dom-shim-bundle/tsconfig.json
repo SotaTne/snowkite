@@ -6,7 +6,18 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@kitesurf/jsrpc-types/*": ["../../vendor/jsrpc-types/src/*.ts"],
+      "@opentelemetry/api": ["./src/otel-stub.ts"]
+    }
   },
-  "include": ["src/internal-state.ts", "src/otel-stub.ts", "src/editing-stub.ts", "src/web-globals.ts"]
+  "include": [
+    "src/ambient.d.ts",
+    "src/editing-stub.ts",
+    "src/otel-stub.ts",
+    "src/web-globals.ts",
+    "../../vendor/page-script/src/internal-state.ts"
+  ]
 }

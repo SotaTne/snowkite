@@ -1,11 +1,4 @@
-export interface EditingEngine {
-  execCommand(command: string, showUi: boolean, value: string): boolean;
-  queryCommandEnabled(command: string): boolean;
-  queryCommandIndeterm(command: string): boolean;
-  queryCommandState(command: string): boolean;
-  queryCommandSupported(command: string): boolean;
-  queryCommandValue(command: string): string;
-}
+import type { EditingEngine } from "../../../vendor/dom-shim/src/editing/implementation.ts";
 
 export function createEditingEngine(): EditingEngine {
   return {
