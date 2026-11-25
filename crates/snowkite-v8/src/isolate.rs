@@ -155,4 +155,94 @@ mod tests {
             r#"<div id="app" data-ready="true">Hello<span> World</span></div>"#
         );
     }
+
+    #[test]
+    fn eval_syntax_error_returns_err() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom);
+        let err = rt.eval_to_string("function (").unwrap_err();
+        assert!(
+            err.message.contains("SyntaxError"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn eval_runtime_exception_recovers_cleanly() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom);
+        let err = rt
+            .eval_to_string("throw new TypeError('boom')")
+            .unwrap_err();
+        assert!(
+            err.message.contains("TypeError: boom"),
+            "unexpected error: {err}"
+        );
+        // Isolate remains usable after an uncaught JS exception.
+        assert_eq!(rt.eval_to_string("1 + 1").unwrap(), "2");
+    }
+
+    #[test]
+    fn isolates_are_stateless_and_isolated() {
+        // Sequential sessions on the same thread: drop rt_a before creating rt_b.
+        {
+            let mut rt_a = JsRuntime::new(DomHandle::new("<p>A</p>", "https://a.example/"));
+            rt_a.eval_to_string("globalThis.shared = 42").unwrap();
+            assert_eq!(rt_a.eval_to_string("globalThis.shared").unwrap(), "42");
+            assert_eq!(
+                rt_a.eval_to_string("__ksCore.baseUrl()").unwrap(),
+                "https://a.example/"
+            );
+        }
+        {
+            let mut rt_b = JsRuntime::new(DomHandle::new("<p>B</p>", "https://b.example/"));
+            assert_eq!(
+                rt_b.eval_to_string("typeof globalThis.shared").unwrap(),
+                "undefined"
+            );
+            assert_eq!(
+                rt_b.eval_to_string("__ksCore.baseUrl()").unwrap(),
+                "https://b.example/"
+            );
+        }
+
+        // Concurrent sessions on separate threads.
+        let t1 = std::thread::spawn(|| {
+            let mut rt = JsRuntime::new(DomHandle::new("<p>T1</p>", "https://t1.example/"));
+            rt.eval_to_string("globalThis.tag = 't1'; __ksCore.baseUrl() + '|' + globalThis.tag")
+                .unwrap()
+        });
+        let t2 = std::thread::spawn(|| {
+            let mut rt = JsRuntime::new(DomHandle::new("<p>T2</p>", "https://t2.example/"));
+            rt.eval_to_string("typeof globalThis.tag + '|' + __ksCore.baseUrl()")
+                .unwrap()
+        });
+        assert_eq!(t1.join().unwrap(), "https://t1.example/|t1");
+        assert_eq!(t2.join().unwrap(), "undefined|https://t2.example/");
+    }
+
+    #[test]
+    fn bridge_remove_and_text_methods() {
+        let dom = DomHandle::new(
+            r#"<div id="box" data-tmp="1"><p id="child">old</p></div>"#,
+            "https://example.com/",
+        );
+        let mut rt = JsRuntime::new(dom);
+
+        let inner = rt
+            .eval_to_string(
+                r#"
+                const box = __ksCore.getElementById("box");
+                const child = __ksCore.getElementById("child");
+                __ksCore.removeAttribute(box, "data-tmp");
+                __ksCore.setNodeText(child, "updated");
+                const beforeRemove = __ksCore.innerHtml(box);
+                __ksCore.removeNode(child);
+                beforeRemove + "|" + __ksCore.outerHtml(box);
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(inner, r#"<p id="child">updated</p>|<div id="box"></div>"#);
+    }
 }
