@@ -117,6 +117,13 @@ jobs:
       - name: Upstream sync status
         run: cargo xtask status
 
+      - name: Build dom-shim bundle (typecheck + rolldown)
+        run: |
+          command -v pnpm >/dev/null 2>&1 || npm install -g pnpm
+          pnpm --dir js/dom-shim-bundle install --frozen-lockfile
+          pnpm --dir js/dom-shim-bundle run typecheck
+          pnpm --dir js/dom-shim-bundle run build
+
       - name: Check kitesurf-core (native-host, ci profile)
         env:
           RUSTC_WRAPPER: sccache

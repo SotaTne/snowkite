@@ -2,24 +2,98 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
+/// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
+/// by the isolate's type-safe `Rc<DomHandle>` slot.
+///
+/// For `dom-shim` runtimes, this object is passed directly to `buildDocument(core, opts)`
+/// and is never attached to `globalThis`.
+pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+    let core_obj = v8::Object::new(scope);
+
+    // Tree metadata & reads
+    bind_fn(scope, core_obj, "documentNodeId", cb_document_node_id);
+    bind_fn(scope, core_obj, "baseEpoch", cb_base_epoch);
+    bind_fn(scope, core_obj, "title", cb_title);
+    bind_fn(scope, core_obj, "baseUrl", cb_base_url);
+    bind_fn(scope, core_obj, "nodeInfo", cb_node_info);
+    bind_fn(scope, core_obj, "nodeIdentity", cb_node_identity);
+    bind_fn(scope, core_obj, "attributeList", cb_attribute_list);
+    bind_fn(scope, core_obj, "idAttribute", cb_id_attribute);
+    bind_fn(scope, core_obj, "parentId", cb_parent_id);
+    bind_fn(scope, core_obj, "childIds", cb_child_ids);
+    bind_fn(scope, core_obj, "descendantsOf", cb_descendants_of);
+    bind_fn(
+        scope,
+        core_obj,
+        "isInclusiveAncestor",
+        cb_is_inclusive_ancestor,
+    );
+
+    // Selectors & queries
+    bind_fn(scope, core_obj, "getElementById", cb_get_element_by_id);
+    bind_fn(scope, core_obj, "querySelector", cb_query_selector);
+    bind_fn(scope, core_obj, "querySelectorAll", cb_query_selector_all);
+    bind_fn(
+        scope,
+        core_obj,
+        "querySelectorAllInSubtree",
+        cb_query_selector_all_in_subtree,
+    );
+    bind_fn(scope, core_obj, "matchesInSubtree", cb_matches_in_subtree);
+    bind_fn(scope, core_obj, "closestInTree", cb_closest_in_tree);
+
+    // Mutations & serialization
+    bind_fn(scope, core_obj, "createElement", cb_create_element);
+    bind_fn(scope, core_obj, "createElementNS", cb_create_element_ns);
+    bind_fn(scope, core_obj, "createTextNode", cb_create_text_node);
+    bind_fn(scope, core_obj, "createComment", cb_create_comment);
+    bind_fn(scope, core_obj, "setCommentData", cb_set_comment_data);
+    bind_fn(scope, core_obj, "deepCloneNode", cb_deep_clone_node);
+    bind_fn(scope, core_obj, "appendChildNode", cb_append_child_node);
+    bind_fn(scope, core_obj, "insertBeforeNode", cb_insert_before_node);
+    bind_fn(scope, core_obj, "replaceChildNode", cb_replace_child_node);
+    bind_fn(scope, core_obj, "removeNode", cb_remove_node);
+    bind_fn(scope, core_obj, "dropNode", cb_drop_node);
+    bind_fn(scope, core_obj, "setAttribute", cb_set_attribute);
+    bind_fn(scope, core_obj, "removeAttribute", cb_remove_attribute);
+    bind_fn(scope, core_obj, "setNodeText", cb_set_node_text);
+    bind_fn(scope, core_obj, "textContent", cb_text_content);
+    bind_fn(scope, core_obj, "outerHTML", cb_outer_html);
+    bind_fn(scope, core_obj, "outerHtml", cb_outer_html);
+    bind_fn(scope, core_obj, "innerHTML", cb_inner_html);
+    bind_fn(scope, core_obj, "innerHtml", cb_inner_html);
+
+    // Shadow DOM & detached roots
+    bind_fn(scope, core_obj, "attachShadow", cb_attach_shadow);
+    bind_fn(scope, core_obj, "shadowRootId", cb_shadow_root_id);
+    bind_fn(scope, core_obj, "shadowHostId", cb_shadow_host_id);
+    bind_fn(
+        scope,
+        core_obj,
+        "containingShadowRootId",
+        cb_containing_shadow_root_id,
+    );
+    bind_fn(scope, core_obj, "assignedSlotOf", cb_assigned_slot_of);
+    bind_fn(scope, core_obj, "assignedNodesOf", cb_assigned_nodes_of);
+    bind_fn(scope, core_obj, "detachedRoots", cb_detached_roots);
+
+    // Layout & resource hooks
+    bind_fn(scope, core_obj, "layoutMode", cb_layout_mode);
+    bind_fn(scope, core_obj, "viewportSize", cb_viewport_size);
+    bind_fn(
+        scope,
+        core_obj,
+        "pumpResourceMessages",
+        cb_pump_resource_messages,
+    );
+
+    core_obj
+}
+
 /// Install `globalThis.__ksCore` backed by the native `kitesurf_core::DomHandle`
 /// stored in the isolate's type-safe slot.
 pub fn install_core_bridge(scope: &mut v8::PinScope<'_, '_>) {
-    let core_obj = v8::Object::new(scope);
-
-    bind_fn(scope, core_obj, "title", cb_title);
-    bind_fn(scope, core_obj, "baseUrl", cb_base_url);
-    bind_fn(scope, core_obj, "getElementById", cb_get_element_by_id);
-    bind_fn(scope, core_obj, "createElement", cb_create_element);
-    bind_fn(scope, core_obj, "createTextNode", cb_create_text_node);
-    bind_fn(scope, core_obj, "setAttribute", cb_set_attribute);
-    bind_fn(scope, core_obj, "removeAttribute", cb_remove_attribute);
-    bind_fn(scope, core_obj, "appendChildNode", cb_append_child_node);
-    bind_fn(scope, core_obj, "removeNode", cb_remove_node);
-    bind_fn(scope, core_obj, "setNodeText", cb_set_node_text);
-    bind_fn(scope, core_obj, "outerHtml", cb_outer_html);
-    bind_fn(scope, core_obj, "innerHtml", cb_inner_html);
-
+    let core_obj = create_core_object(scope);
     let global = scope.get_current_context().global(scope);
     let key = v8::String::new(scope, "__ksCore").unwrap();
     global.set(scope, key.into(), core_obj.into());
@@ -65,10 +139,92 @@ fn arg_u32(
     args.get(idx).uint32_value(scope).unwrap_or(0)
 }
 
+fn arg_u32_vec(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: &v8::FunctionCallbackArguments<'_>,
+    idx: i32,
+) -> Vec<u32> {
+    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.get(idx)) else {
+        return Vec::new();
+    };
+    let len = arr.length();
+    let mut out = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        if let Some(v) = arr.get_index(scope, i) {
+            out.push(v.uint32_value(scope).unwrap_or(0));
+        }
+    }
+    out
+}
+
 fn set_string(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>, value: &str) {
     if let Some(val) = v8::String::new(scope, value) {
         rv.set(val.into());
     }
+}
+
+fn set_u32_array(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>, values: &[u32]) {
+    let arr = v8::Array::new(scope, values.len() as i32);
+    for (i, &v) in values.iter().enumerate() {
+        let num = v8::Integer::new_from_unsigned(scope, v);
+        arr.set_index(scope, i as u32, num.into());
+    }
+    rv.set(arr.into());
+}
+
+fn set_i32_array(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>, values: &[i32]) {
+    let arr = v8::Array::new(scope, values.len() as i32);
+    for (i, &v) in values.iter().enumerate() {
+        let num = v8::Integer::new(scope, v);
+        arr.set_index(scope, i as u32, num.into());
+    }
+    rv.set(arr.into());
+}
+
+fn throw_error(scope: &mut v8::PinScope<'_, '_>, msg: &str) {
+    if let Some(text) = v8::String::new(scope, msg) {
+        let err = v8::Exception::error(scope, text);
+        scope.throw_exception(err);
+    }
+}
+
+fn set_json_result(
+    scope: &mut v8::PinScope<'_, '_>,
+    rv: &mut v8::ReturnValue<'_>,
+    res: Result<Option<String>, String>,
+) {
+    match res {
+        Ok(Some(json)) => {
+            let Some(json_str) = v8::String::new(scope, &json) else {
+                rv.set_null();
+                return;
+            };
+            match v8::json::parse(scope, json_str) {
+                Some(val) => rv.set(val),
+                None => rv.set_null(),
+            }
+        }
+        Ok(None) => rv.set_null(),
+        Err(msg) => throw_error(scope, &msg),
+    }
+}
+
+fn cb_document_node_id(
+    scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    rv.set_uint32(dom.document_node_id());
+}
+
+fn cb_base_epoch(
+    scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    rv.set_double(dom.base_epoch());
 }
 
 fn cb_title(
@@ -89,6 +245,92 @@ fn cb_base_url(
     set_string(scope, &mut rv, &dom.base_url());
 }
 
+fn cb_node_info(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    set_json_result(scope, &mut rv, dom.node_info_json(node_id));
+}
+
+fn cb_node_identity(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    set_json_result(scope, &mut rv, dom.node_identity_json(node_id));
+}
+
+fn cb_attribute_list(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    set_json_result(scope, &mut rv, dom.attribute_list_json(node_id));
+}
+
+fn cb_id_attribute(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    match dom.id_attribute(node_id) {
+        Some(id) => set_string(scope, &mut rv, &id),
+        None => rv.set_undefined(),
+    }
+}
+
+fn cb_parent_id(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    rv.set_int32(dom.parent_id(node_id));
+}
+
+fn cb_child_ids(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    let ids = dom.child_ids(node_id);
+    set_u32_array(scope, &mut rv, &ids);
+}
+
+fn cb_descendants_of(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    let ids = dom.descendants_of(node_id);
+    set_u32_array(scope, &mut rv, &ids);
+}
+
+fn cb_is_inclusive_ancestor(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let ancestor = arg_u32(scope, &args, 0);
+    let node = arg_u32(scope, &args, 1);
+    rv.set_bool(dom.is_inclusive_ancestor(ancestor, node));
+}
+
 fn cb_get_element_by_id(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
@@ -97,6 +339,74 @@ fn cb_get_element_by_id(
     let dom = dom_from_scope(scope);
     let id = arg_string(scope, &args, 0);
     rv.set_int32(dom.get_element_by_id(&id));
+}
+
+fn cb_query_selector(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let sel = arg_string(scope, &args, 0);
+    match dom.query_selector_native(&sel) {
+        Ok(id) => rv.set_int32(id),
+        Err(msg) => throw_error(scope, &msg),
+    }
+}
+
+fn cb_query_selector_all(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let sel = arg_string(scope, &args, 0);
+    match dom.query_selector_all_native(&sel) {
+        Ok(ids) => set_i32_array(scope, &mut rv, &ids),
+        Err(msg) => throw_error(scope, &msg),
+    }
+}
+
+fn cb_query_selector_all_in_subtree(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let root_id = arg_u32(scope, &args, 0);
+    let sel = arg_string(scope, &args, 1);
+    match dom.query_selector_all_in_subtree_native(root_id, &sel) {
+        Ok(ids) => set_i32_array(scope, &mut rv, &ids),
+        Err(msg) => throw_error(scope, &msg),
+    }
+}
+
+fn cb_matches_in_subtree(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    let sel = arg_string(scope, &args, 1);
+    match dom.matches_in_subtree_native(node_id, &sel) {
+        Ok(matched) => rv.set_bool(matched),
+        Err(msg) => throw_error(scope, &msg),
+    }
+}
+
+fn cb_closest_in_tree(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    let sel = arg_string(scope, &args, 1);
+    match dom.closest_in_tree_native(node_id, &sel) {
+        Ok(id) => rv.set_int32(id),
+        Err(msg) => throw_error(scope, &msg),
+    }
 }
 
 fn cb_create_element(
@@ -109,6 +419,17 @@ fn cb_create_element(
     rv.set_uint32(dom.create_element(&tag));
 }
 
+fn cb_create_element_ns(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let ns = arg_string(scope, &args, 0);
+    let qname = arg_string(scope, &args, 1);
+    rv.set_uint32(dom.create_element_ns(&ns, &qname));
+}
+
 fn cb_create_text_node(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
@@ -117,6 +438,91 @@ fn cb_create_text_node(
     let dom = dom_from_scope(scope);
     let text = arg_string(scope, &args, 0);
     rv.set_uint32(dom.create_text_node(&text));
+}
+
+fn cb_create_comment(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let text = arg_string(scope, &args, 0);
+    rv.set_uint32(dom.create_comment(&text));
+}
+
+fn cb_set_comment_data(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    let text = arg_string(scope, &args, 1);
+    rv.set_bool(dom.set_comment_data(node_id, &text));
+}
+
+fn cb_deep_clone_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    rv.set_uint32(dom.deep_clone_node(node_id));
+}
+
+fn cb_append_child_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let parent = arg_u32(scope, &args, 0);
+    let child = arg_u32(scope, &args, 1);
+    rv.set_bool(dom.append_child_node(parent, child));
+}
+
+fn cb_insert_before_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let parent = arg_u32(scope, &args, 0);
+    let new_child = arg_u32(scope, &args, 1);
+    let ref_child = arg_u32(scope, &args, 2);
+    rv.set_bool(dom.insert_before_node(parent, new_child, ref_child));
+}
+
+fn cb_replace_child_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let new_child = arg_u32(scope, &args, 0);
+    let old_child = arg_u32(scope, &args, 1);
+    rv.set_bool(dom.replace_child_node(new_child, old_child));
+}
+
+fn cb_remove_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    rv.set_bool(dom.remove_node(node_id));
+}
+
+fn cb_drop_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    rv.set_bool(dom.drop_node(node_id));
 }
 
 fn cb_set_attribute(
@@ -142,27 +548,6 @@ fn cb_remove_attribute(
     rv.set_bool(dom.remove_attribute(node_id, &name));
 }
 
-fn cb_append_child_node(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let parent = arg_u32(scope, &args, 0);
-    let child = arg_u32(scope, &args, 1);
-    rv.set_bool(dom.append_child_node(parent, child));
-}
-
-fn cb_remove_node(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    rv.set_bool(dom.remove_node(node_id));
-}
-
 fn cb_set_node_text(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
@@ -172,6 +557,16 @@ fn cb_set_node_text(
     let node_id = arg_u32(scope, &args, 0);
     let text = arg_string(scope, &args, 1);
     rv.set_bool(dom.set_node_text(node_id, &text));
+}
+
+fn cb_text_content(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    set_string(scope, &mut rv, &dom.text_content(node_id));
 }
 
 fn cb_outer_html(
@@ -194,4 +589,105 @@ fn cb_inner_html(
     let node_id = arg_u32(scope, &args, 0);
     let html = dom.inner_html(node_id);
     set_string(scope, &mut rv, &html);
+}
+
+fn cb_attach_shadow(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let host_id = arg_u32(scope, &args, 0);
+    let mode = arg_string(scope, &args, 1);
+    rv.set_int32(dom.attach_shadow(host_id, &mode));
+}
+
+fn cb_shadow_root_id(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let host_id = arg_u32(scope, &args, 0);
+    rv.set_int32(dom.shadow_root_id(host_id));
+}
+
+fn cb_shadow_host_id(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    rv.set_int32(dom.shadow_host_id(node_id));
+}
+
+fn cb_containing_shadow_root_id(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    rv.set_int32(dom.containing_shadow_root_id(node_id));
+}
+
+fn cb_assigned_slot_of(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    rv.set_int32(dom.assigned_slot_of(node_id));
+}
+
+fn cb_assigned_nodes_of(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let slot_id = arg_u32(scope, &args, 0);
+    let ids = dom.assigned_nodes_of(slot_id);
+    set_u32_array(scope, &mut rv, &ids);
+}
+
+fn cb_detached_roots(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let ids = arg_u32_vec(scope, &args, 0);
+    let roots = dom.detached_roots(ids);
+    set_i32_array(scope, &mut rv, &roots);
+}
+
+fn cb_layout_mode(
+    scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    set_string(scope, &mut rv, &dom.layout_mode_str());
+}
+
+fn cb_viewport_size(
+    scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let size = dom.viewport_size();
+    set_u32_array(scope, &mut rv, &size);
+}
+
+fn cb_pump_resource_messages(
+    scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments<'_>,
+    _rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    dom.pump_resource_messages();
 }

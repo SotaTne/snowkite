@@ -64,6 +64,79 @@ impl JsRuntime {
         Self::build(dom, params)
     }
 
+    /// Create a fresh stateless V8 isolate from a `dom-shim` Startup Snapshot
+    /// and wire `document` / `window` by injecting the native `DomHandle`
+    /// bridge directly into `buildDocument(core, opts)`.
+    ///
+    /// Neither `__ksCore` nor `__snowkiteBootstrapDom` remains on `globalThis`.
+    pub fn with_dom_shim(
+        dom: DomHandle,
+        dom_shim_snapshot: impl Into<Cow<'static, [u8]>>,
+    ) -> Result<Self, EvalError> {
+        init_v8();
+
+        let page_url = dom.base_url();
+        let dom = Rc::new(dom);
+        let unhandled_rejections = UnhandledRejections::default();
+
+        let params =
+            v8::CreateParams::default().snapshot_blob(v8::StartupData::from(dom_shim_snapshot));
+        let mut isolate = v8::Isolate::new(params);
+        isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
+        isolate.set_promise_reject_callback(promise_reject_callback);
+        isolate.set_slot(Rc::clone(&dom));
+        isolate.set_slot(unhandled_rejections.clone());
+
+        let context = {
+            v8::scope!(let handle_scope, &mut isolate);
+            let context = v8::Context::new(handle_scope, Default::default());
+            {
+                let scope = &mut v8::ContextScope::new(handle_scope, context);
+                v8::tc_scope!(let try_catch, scope);
+
+                let global = context.global(try_catch);
+                let hook_key = v8::String::new(try_catch, "__snowkiteBootstrapDom").unwrap();
+                let hook_val = global
+                    .get(try_catch, hook_key.into())
+                    .ok_or_else(|| EvalError {
+                        message: "missing __snowkiteBootstrapDom in dom-shim snapshot".into(),
+                        stack: None,
+                    })?;
+                let bootstrap =
+                    v8::Local::<v8::Function>::try_from(hook_val).map_err(|_| EvalError {
+                        message: "__snowkiteBootstrapDom is not a function".into(),
+                        stack: None,
+                    })?;
+                global.delete(try_catch, hook_key.into());
+
+                let core_obj = bridge::create_core_object(try_catch);
+                let opts = v8::Object::new(try_catch);
+                let url_key = v8::String::new(try_catch, "pageUrl").unwrap();
+                let url_val = v8::String::new(try_catch, &page_url).unwrap();
+                opts.set(try_catch, url_key.into(), url_val.into());
+                let cookie_key = v8::String::new(try_catch, "initialCookieString").unwrap();
+                let cookie_val = v8::String::new(try_catch, "").unwrap();
+                opts.set(try_catch, cookie_key.into(), cookie_val.into());
+
+                if bootstrap
+                    .call(try_catch, global.into(), &[core_obj.into(), opts.into()])
+                    .is_none()
+                {
+                    return Err(extract_exception(try_catch));
+                }
+                try_catch.perform_microtask_checkpoint();
+            }
+            v8::Global::new(handle_scope, context)
+        };
+
+        Ok(Self {
+            context,
+            dom,
+            unhandled_rejections,
+            isolate,
+        })
+    }
+
     fn build(dom: DomHandle, params: v8::CreateParams) -> Self {
         init_v8();
 
@@ -426,6 +499,79 @@ mod tests {
         assert!(
             err.message.contains("SyntaxError"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn dom_shim_snapshot_runs_real_browser_dom_apis() {
+        let bundle_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../js/dom-shim-bundle/dist/dom-shim.bundle.js");
+        let bundle_js = std::fs::read_to_string(&bundle_path).unwrap_or_else(|e| {
+            panic!(
+                "missing dom-shim bundle at {} ({e}); run `pnpm --dir js/dom-shim-bundle run build`",
+                bundle_path.display()
+            )
+        });
+
+        let snapshot = create_js_snapshot(&bundle_js).expect("dom-shim snapshot should succeed");
+        let dom = DomHandle::new(
+            r#"<!doctype html><html><head><title>Snowkite DOM</title></head><body><div id="app" class="root"><p class="item">One</p></div></body></html>"#,
+            "https://snowkite.example/demo",
+        );
+
+        let mut rt = JsRuntime::with_dom_shim(dom, snapshot).expect("with_dom_shim should succeed");
+
+        // Internal bootstrap hooks must not leak to page scripts.
+        assert_eq!(
+            rt.eval_to_string(
+                "typeof globalThis.__ksCore + '|' + typeof globalThis.__snowkiteBootstrapDom"
+            )
+            .unwrap(),
+            "undefined|undefined"
+        );
+
+        // Standard DOM reads, queries, mutations, events, and MutationObserver.
+        let summary = rt
+            .eval_to_string(
+                r##"
+                const app = document.querySelector("#app");
+                let observed = 0;
+                const mo = new MutationObserver((records) => {
+                    observed += records.length;
+                });
+                mo.observe(app, { childList: true, attributes: true });
+
+                const btn = document.createElement("button");
+                btn.setAttribute("id", "go");
+                btn.textContent = "Click me";
+                let clicks = 0;
+                btn.addEventListener("click", () => { clicks += 1; });
+                app.appendChild(btn);
+                btn.dispatchEvent(new Event("click"));
+
+                const records = mo.takeRecords();
+                observed += records.length;
+                mo.disconnect();
+
+                [
+                    document.title,
+                    document.querySelectorAll("#app > *").length,
+                    document.getElementById("go").textContent,
+                    clicks,
+                    observed > 0,
+                ].join("|");
+                "##,
+            )
+            .unwrap();
+
+        assert_eq!(summary, "Snowkite DOM|2|Click me|1|true");
+
+        // Verify mutations made via standard DOM APIs are reflected in Rust's DomHandle.
+        let go_id = rt.dom().get_element_by_id("go");
+        assert!(go_id >= 0);
+        assert_eq!(
+            rt.dom().outer_html(go_id as u32),
+            r#"<button id="go">Click me</button>"#
         );
     }
 }

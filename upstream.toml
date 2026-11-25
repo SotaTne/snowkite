@@ -31,7 +31,7 @@ dir = "vendor"
 patches_dir = "patches"
 
 [vendor.copy]
-kitesurf-core      = { from = "packages/core", exclude = [".cargo", "target", "pkg"] }
+kitesurf-core      = { from = "packages/core", exclude = [".cargo", "target", "pkg"], allow_patches = true }
 dom-shim           = { from = "packages/dom-shim", exclude = ["node_modules", "dist"] }
 tests              = { from = ["tests/pw-tests.json", "tests/pw-expectations.json"] }
 playwright-patches = { from = "scripts/patches/playwright", to = "vendor/tests/playwright-patches" }

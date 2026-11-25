@@ -132,14 +132,10 @@ mod tests {
         let root = repo_root().expect("repo_root should succeed");
         let manifest = read_upstream(&root).expect("upstream.toml should parse");
 
-        assert!(manifest.vendor.copy.contains_key("kitesurf-core"));
-        assert!(manifest.vendor.copy.contains_key("dom-shim"));
-        for (name, entry) in &manifest.vendor.copy {
-            assert!(
-                !entry.allow_patches,
-                "expected `{name}` to default to allow_patches = false"
-            );
-        }
+        assert!(manifest.vendor.copy["kitesurf-core"].allow_patches);
+        assert!(!manifest.vendor.copy["dom-shim"].allow_patches);
+        assert!(!manifest.vendor.copy["tests"].allow_patches);
+        assert!(!manifest.vendor.copy["playwright-patches"].allow_patches);
 
         let dom_shim = &manifest.vendor.copy["dom-shim"];
         assert_eq!(

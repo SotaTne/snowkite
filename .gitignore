@@ -2,5 +2,7 @@
 /xtask/target
 /vendor
 /.xtask-cache
+node_modules/
+/js/dom-shim-bundle/dist
 *.swp
 .DS_Store

@@ -1,4 +1,8 @@
+use std::sync::Mutex;
+
 use crate::isolate::{extract_exception, init_v8, EvalError};
+
+static SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
 
 /// Compile and execute a pure-JavaScript bootstrap bundle into a V8 Startup
 /// Snapshot blob.
@@ -9,6 +13,7 @@ use crate::isolate::{extract_exception, init_v8, EvalError};
 /// without requiring any `ExternalReferences` for Rust host callbacks.
 pub fn create_js_snapshot(bootstrap_js: &str) -> Result<Vec<u8>, EvalError> {
     init_v8();
+    let _guard = SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let mut isolate = v8::Isolate::snapshot_creator(None, None);
     let eval_result = {

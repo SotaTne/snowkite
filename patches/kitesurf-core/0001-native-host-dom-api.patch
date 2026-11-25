@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Snowkite <snowkite@local>
+Date: Wed, 25 Nov 2026 03:12:57 +0000
+Subject: [PATCH] native-host-dom-api
+
+---
+ src/lib.rs        |   2 +
+ src/native_api.rs | 184 ++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 186 insertions(+)
+ create mode 100644 src/native_api.rs
+
+diff --git a/src/lib.rs b/src/lib.rs
+index cb08a42..b23aac2 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -48,6 +48,8 @@ mod test_assets;
+ mod test_support;
+ mod text_encoding;
+ mod tty;
++#[cfg(feature = "native-host")]
++mod native_api;
+ 
+ type HandleMap<K, V> = rustc_hash::FxHashMap<K, V>;
+ 
+diff --git a/src/native_api.rs b/src/native_api.rs
+new file mode 100644
+index 0000000..a225c18
+--- /dev/null
++++ b/src/native_api.rs
+@@ -0,0 +1,184 @@
++// Pure-Rust native-host DOM APIs for `DomHandle` that avoid `wasm_bindgen::JsValue` / `JsError`
++// (which panic when constructed on non-wasm32 targets).
++
++use std::panic;
++
++use ::style::context::QuirksMode;
++use ::style::dom_apis::{
++    element_closest, element_matches, query_selector, MayUseInvalidation, QueryAll,
++};
++use blitz_dom::Node;
++use smallvec::SmallVec;
++
++use crate::dom::cdp::{describe_node, describe_node_identity};
++use crate::dom::tree::NodeRead;
++use crate::DomHandle;
++
++impl DomHandle {
++    pub fn node_info_json(&self, node_id: u32) -> Result<Option<String>, String> {
++        let internal_id = self
++            .resolve_node_id(node_id)
++            .ok_or_else(|| "node not found".to_string())?;
++        let doc = match self.doc.try_borrow() {
++            Ok(d) => d,
++            Err(_) => return Ok(None),
++        };
++        let info = describe_node(
++            &doc,
++            internal_id,
++            &self.base_url,
++            None,
++            &mut self.node_handles.borrow_mut(),
++        )
++        .ok_or_else(|| "node not found".to_string())?;
++        serde_json::to_string(&info)
++            .map(Some)
++            .map_err(|e| e.to_string())
++    }
++
++    pub fn attribute_list_json(&self, node_id: u32) -> Result<Option<String>, String> {
++        match self.read_attribute_list(node_id) {
++            NodeRead::Missing => Err("node not found".to_string()),
++            NodeRead::Busy => Ok(None),
++            NodeRead::Read(list) => serde_json::to_string(&list)
++                .map(Some)
++                .map_err(|e| e.to_string()),
++        }
++    }
++
++    pub fn node_identity_json(&self, node_id: u32) -> Result<Option<String>, String> {
++        let internal_id = self
++            .resolve_node_id(node_id)
++            .ok_or_else(|| "node not found".to_string())?;
++        let doc = match self.doc.try_borrow() {
++            Ok(d) => d,
++            Err(_) => return Ok(None),
++        };
++        let info = doc.get_node(internal_id).map(describe_node_identity);
++        drop(doc);
++        let info = info.ok_or_else(|| "node not found".to_string())?;
++        serde_json::to_string(&info)
++            .map(Some)
++            .map_err(|e| e.to_string())
++    }
++
++    pub fn query_selector_native(&self, selector: &str) -> Result<i32, String> {
++        self.flush_slot_assignments();
++        let doc = match self.doc.try_borrow() {
++            Ok(d) => d,
++            Err(_) => return Ok(-1),
++        };
++        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| doc.query_selector(selector)));
++        match result {
++            Ok(Ok(Some(id))) => Ok(self.external_node_id_i32(id)),
++            Ok(Ok(None)) => Ok(-1),
++            Ok(Err(e)) => Err(format!("{e:?}")),
++            Err(_) => Ok(-1),
++        }
++    }
++
++    pub fn query_selector_all_native(&self, selector: &str) -> Result<Vec<i32>, String> {
++        self.flush_slot_assignments();
++        let doc = match self.doc.try_borrow() {
++            Ok(d) => d,
++            Err(_) => return Ok(Vec::new()),
++        };
++        let result =
++            panic::catch_unwind(panic::AssertUnwindSafe(|| doc.query_selector_all(selector)));
++        match result {
++            Ok(Ok(ids)) => Ok(ids
++                .into_iter()
++                .map(|id| self.external_node_id_i32(id))
++                .collect()),
++            Ok(Err(e)) => Err(format!("{e:?}")),
++            Err(_) => Ok(Vec::new()),
++        }
++    }
++
++    pub fn query_selector_all_in_subtree_native(
++        &self,
++        root_id: u32,
++        selector: &str,
++    ) -> Result<Vec<i32>, String> {
++        self.flush_slot_assignments();
++        let doc = match self.doc.try_borrow() {
++            Ok(d) => d,
++            Err(_) => return Ok(Vec::new()),
++        };
++        let selector_list = doc
++            .try_parse_selector_list(selector)
++            .map_err(|e| format!("{e:?}"))?;
++        let Some(root) = self
++            .resolve_node_id(root_id)
++            .and_then(|id| doc.get_node(id))
++        else {
++            return Ok(Vec::new());
++        };
++
++        let mut results: SmallVec<[&Node; 128]> = SmallVec::new();
++        let matched = panic::catch_unwind(panic::AssertUnwindSafe(|| {
++            query_selector::<&Node, QueryAll>(
++                root,
++                &selector_list,
++                &mut results,
++                MayUseInvalidation::Yes,
++            );
++        }));
++        if matched.is_err() {
++            return Ok(Vec::new());
++        }
++        Ok(results
++            .into_iter()
++            .map(|n| self.external_node_id_i32(n.id()))
++            .collect())
++    }
++
++    pub fn matches_in_subtree_native(&self, node_id: u32, selector: &str) -> Result<bool, String> {
++        self.flush_slot_assignments();
++        let doc = match self.doc.try_borrow() {
++            Ok(d) => d,
++            Err(_) => return Ok(false),
++        };
++        let selector_list = doc
++            .try_parse_selector_list(selector)
++            .map_err(|e| format!("{e:?}"))?;
++        let Some(node) = self
++            .resolve_node_id(node_id)
++            .and_then(|id| doc.get_node(id))
++        else {
++            return Ok(false);
++        };
++
++        let quirks = QuirksMode::NoQuirks;
++        let m = panic::catch_unwind(panic::AssertUnwindSafe(|| {
++            element_matches::<&Node>(&node, &selector_list, quirks)
++        }));
++        Ok(m.unwrap_or(false))
++    }
++
++    pub fn closest_in_tree_native(&self, node_id: u32, selector: &str) -> Result<i32, String> {
++        self.flush_slot_assignments();
++        let doc = match self.doc.try_borrow() {
++            Ok(d) => d,
++            Err(_) => return Ok(-1),
++        };
++        let selector_list = doc
++            .try_parse_selector_list(selector)
++            .map_err(|e| format!("{e:?}"))?;
++        let Some(node) = self
++            .resolve_node_id(node_id)
++            .and_then(|id| doc.get_node(id))
++        else {
++            return Ok(-1);
++        };
++
++        let quirks = QuirksMode::NoQuirks;
++        let r = panic::catch_unwind(panic::AssertUnwindSafe(|| {
++            element_closest::<&Node>(node, &selector_list, quirks)
++        }));
++        match r {
++            Ok(Some(matched)) => Ok(self.external_node_id_i32(matched.id())),
++            _ => Ok(-1),
++        }
++    }
++}

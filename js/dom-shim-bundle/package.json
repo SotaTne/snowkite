@@ -1,0 +1,14 @@
+{
+  "name": "@snowkite/dom-shim-bundle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "rolldown": "^1.3.3",
+    "typescript": "^5.8.0"
+  }
+}
