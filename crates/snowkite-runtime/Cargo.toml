@@ -1,0 +1,21 @@
+[package]
+name = "snowkite-runtime"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Native browser runtime (HTTP navigation, RFC 6265 cookies, script execution) for Snowkite."
+
+[dependencies]
+cookie = "0.18"
+cookie_store = "0.21"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "charset", "http2"] }
+snowkite-state = { path = "../snowkite-state" }
+snowkite-v8 = { path = "../snowkite-v8" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time"] }
+url = "2"
+
+[dev-dependencies]
+snowkite-state-std = { path = "../snowkite-state-std" }
+
+[lints]
+workspace = true
