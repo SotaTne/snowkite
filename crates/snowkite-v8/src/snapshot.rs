@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 
-use crate::isolate::{extract_exception, init_v8, EvalError};
+use crate::error::{extract_exception, EvalError};
+use crate::isolate::init_v8;
 
 static SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
 

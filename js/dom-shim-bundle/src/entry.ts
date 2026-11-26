@@ -1,6 +1,8 @@
 import "./web-globals.ts";
 import { buildDocument } from "../../../vendor/dom-shim/src/index.ts";
 
+const BOOTSTRAP_HOOK = "__snowkiteBootstrapDom";
+
 const INTERNAL_BAG_KEYS = new Set([
   "setReadyState",
   "drainCookieWrites",
@@ -17,8 +19,11 @@ function bootstrapDom(
   core: Parameters<typeof buildDocument>[0],
   opts: Parameters<typeof buildDocument>[1],
 ): ReturnType<typeof buildDocument> {
-  const bag = buildDocument(core, opts);
   const g = globalThis as Record<string, unknown>;
+  // One-shot hook: remove immediately so page scripts never observe it.
+  delete g[BOOTSTRAP_HOOK];
+
+  const bag = buildDocument(core, opts);
   for (const [key, value] of Object.entries(bag)) {
     if (INTERNAL_BAG_KEYS.has(key) || key.startsWith("__ks_")) {
       continue;
@@ -37,10 +42,7 @@ function bootstrapDom(
   return bag;
 }
 
-// Expose a one-shot bootstrap hook on globalThis for Snowkite's V8 runtime.
-// The runtime calls this with the native DomHandle bridge and deletes the hook
-// immediately so page scripts never see it.
-Object.defineProperty(globalThis, "__snowkiteBootstrapDom", {
+Object.defineProperty(globalThis, BOOTSTRAP_HOOK, {
   value: bootstrapDom,
   configurable: true,
   writable: true,
