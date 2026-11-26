@@ -64,6 +64,14 @@ impl JsRuntime {
         rt
     }
 
+    pub(crate) fn from_snapshot_raw(
+        dom: DomHandle,
+        snapshot: impl Into<Cow<'static, [u8]>>,
+    ) -> Self {
+        let params = v8::CreateParams::default().snapshot_blob(v8::StartupData::from(snapshot));
+        Self::create_raw(dom, params)
+    }
+
     pub(crate) fn create_raw(dom: DomHandle, params: v8::CreateParams) -> Self {
         init_v8();
 
@@ -108,6 +116,37 @@ impl JsRuntime {
         Ok(out)
     }
 
+    /// Invoke a global function `globalThis[fn_name](core, opts)` where `core`
+    /// is the native `DomHandle` bridge object and `opts` is a plain JS object
+    /// populated from `string_options`.
+    pub(crate) fn call_global_with_core(
+        &mut self,
+        fn_name: &str,
+        string_options: &[(&str, &str)],
+    ) -> Result<(), EvalError> {
+        self.with_scope(|tc| {
+            let global = tc.get_current_context().global(tc);
+            let key = v8::String::new(tc, fn_name)
+                .ok_or_else(|| EvalError::message("failed to allocate global function key"))?;
+            let val = global.get(tc, key.into()).ok_or_else(|| {
+                EvalError::message(format!("missing global function `{fn_name}`"))
+            })?;
+            let func = v8::Local::<v8::Function>::try_from(val)
+                .map_err(|_| EvalError::message(format!("`{fn_name}` is not a function")))?;
+
+            let core_obj = bridge::create_core_object(tc);
+            let js_opts = new_string_object(tc, string_options)?;
+
+            if func
+                .call(tc, global.into(), &[core_obj.into(), js_opts.into()])
+                .is_none()
+            {
+                return Err(extract_exception(tc));
+            }
+            Ok(())
+        })
+    }
+
     /// Borrow the underlying `kitesurf_core::DomHandle`.
     pub fn dom(&self) -> &DomHandle {
         &self.dom
@@ -135,6 +174,21 @@ impl JsRuntime {
                 .unwrap_or_default())
         })
     }
+}
+
+fn new_string_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    entries: &[(&str, &str)],
+) -> Result<v8::Local<'s, v8::Object>, EvalError> {
+    let obj = v8::Object::new(scope);
+    for &(key, value) in entries {
+        let k = v8::String::new(scope, key)
+            .ok_or_else(|| EvalError::message("failed to allocate V8 option key"))?;
+        let v = v8::String::new(scope, value)
+            .ok_or_else(|| EvalError::message("failed to allocate V8 option value"))?;
+        obj.set(scope, k.into(), v.into());
+    }
+    Ok(obj)
 }
 
 #[cfg(test)]
