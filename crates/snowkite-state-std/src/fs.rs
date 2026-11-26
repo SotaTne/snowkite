@@ -1,4 +1,5 @@
-//! File-backed [`StateProvider`] using `std::fs` with atomic JSON writes.
+//! File-backed [`StateProvider`] using `std::fs` with atomic JSON writes and
+//! dirty tracking so unchanged or session-only updates perform zero disk I/O.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -6,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use snowkite_state::{
-    Cookie, CookieStore, SameSite, StateError, StateProvider, StateResult, WebStorage,
+    Cookie, CookieStore, SameSite, StateError, StateProvider, StateResult, StorageKind, WebStorage,
 };
 
 use crate::MemoryStateProvider;
@@ -100,12 +101,14 @@ impl From<DiskCookie> for Cookie {
 /// Local JSON-file-backed [`StateProvider`].
 ///
 /// Cookies and `StorageKind::Local` (`localStorage`) are loaded on [`Self::open`]
-/// and atomically written on [`StateProvider::flush`]. `StorageKind::Session`
-/// (`sessionStorage`) remains ephemeral in memory, matching browser semantics.
+/// and atomically written on [`StateProvider::flush`] only when mutated.
+/// `StorageKind::Session` (`sessionStorage`) remains ephemeral in memory and
+/// never triggers disk writes.
 #[derive(Debug)]
 pub struct FsStateProvider {
     path: PathBuf,
     inner: MemoryStateProvider,
+    dirty: bool,
 }
 
 impl FsStateProvider {
@@ -119,36 +122,129 @@ impl FsStateProvider {
                 .map_err(|e| StateError::Io(format!("read {}: {e}", path.display())))?;
             let disk: DiskState = serde_json::from_str(&raw)
                 .map_err(|e| StateError::Serialization(format!("parse {}: {e}", path.display())))?;
-            inner.cookies = disk.cookies.into_iter().map(Cookie::from).collect();
+            for c in disk.cookies {
+                inner.insert_cookie(Cookie::from(c));
+            }
             inner.local_storage = disk.local_storage;
         }
 
-        Ok(Self { path, inner })
+        Ok(Self {
+            path,
+            inner,
+            dirty: false,
+        })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+}
+
+impl CookieStore for FsStateProvider {
+    fn get_all_cookies(&self) -> StateResult<Vec<Cookie>> {
+        self.inner.get_all_cookies()
+    }
+
+    fn set_cookie(&mut self, cookie: Cookie) -> StateResult<()> {
+        self.inner.set_cookie(cookie)?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn remove_cookie(
+        &mut self,
+        name: &str,
+        domain: Option<&str>,
+        path: Option<&str>,
+    ) -> StateResult<usize> {
+        let removed = self.inner.remove_cookie(name, domain, path)?;
+        if removed > 0 {
+            self.dirty = true;
+        }
+        Ok(removed)
+    }
+
+    fn clear_cookies(&mut self) -> StateResult<()> {
+        if !self.inner.cookies.is_empty() {
+            self.inner.clear_cookies()?;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+}
+
+impl WebStorage for FsStateProvider {
+    fn get_item(&self, kind: StorageKind, origin: &str, key: &str) -> StateResult<Option<String>> {
+        self.inner.get_item(kind, origin, key)
+    }
+
+    fn set_item(
+        &mut self,
+        kind: StorageKind,
+        origin: &str,
+        key: &str,
+        value: &str,
+    ) -> StateResult<()> {
+        self.inner.set_item(kind, origin, key, value)?;
+        if kind == StorageKind::Local {
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    fn remove_item(&mut self, kind: StorageKind, origin: &str, key: &str) -> StateResult<()> {
+        let existed = self.inner.get_item(kind, origin, key)?.is_some();
+        self.inner.remove_item(kind, origin, key)?;
+        if kind == StorageKind::Local && existed {
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    fn clear(&mut self, kind: StorageKind, origin: &str) -> StateResult<()> {
+        let existed = !self.inner.keys(kind, origin)?.is_empty();
+        self.inner.clear(kind, origin)?;
+        if kind == StorageKind::Local && existed {
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    fn keys(&self, kind: StorageKind, origin: &str) -> StateResult<Vec<String>> {
+        self.inner.keys(kind, origin)
+    }
+
+    fn entries(&self, kind: StorageKind, origin: &str) -> StateResult<Vec<(String, String)>> {
+        self.inner.entries(kind, origin)
+    }
 }
 
 impl StateProvider for FsStateProvider {
     fn cookies(&self) -> &dyn CookieStore {
-        &self.inner
+        self
     }
 
     fn cookies_mut(&mut self) -> &mut dyn CookieStore {
-        &mut self.inner
+        self
     }
 
     fn storage(&self) -> &dyn WebStorage {
-        &self.inner
+        self
     }
 
     fn storage_mut(&mut self) -> &mut dyn WebStorage {
-        &mut self.inner
+        self
     }
 
     fn flush(&mut self) -> StateResult<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)
@@ -158,7 +254,7 @@ impl StateProvider for FsStateProvider {
 
         let disk = DiskState {
             version: 1,
-            cookies: self.inner.cookies.iter().map(DiskCookie::from).collect(),
+            cookies: self.inner.iter_cookies().map(DiskCookie::from).collect(),
             local_storage: self.inner.local_storage.clone(),
         };
         let json = serde_json::to_string_pretty(&disk)
@@ -173,14 +269,15 @@ impl StateProvider for FsStateProvider {
                 tmp.display(),
                 self.path.display()
             ))
-        })
+        })?;
+        self.dirty = false;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use snowkite_state::StorageKind;
 
     #[test]
     fn fs_provider_persists_cookies_and_local_storage_but_not_session_storage() {
@@ -191,6 +288,18 @@ mod tests {
 
         {
             let mut provider = FsStateProvider::open(&state_file).unwrap();
+            // Clean flush and session-only writes must not touch disk.
+            provider.flush().unwrap();
+            assert!(!state_file.exists());
+
+            provider
+                .storage_mut()
+                .set_item(StorageKind::Session, "https://example.com", "tab", "1")
+                .unwrap();
+            assert!(!provider.is_dirty());
+            provider.flush().unwrap();
+            assert!(!state_file.exists());
+
             let cookie = Cookie {
                 name: "token".into(),
                 value: "xyz".into(),
@@ -207,11 +316,10 @@ mod tests {
                 .storage_mut()
                 .set_item(StorageKind::Local, "https://example.com", "theme", "dark")
                 .unwrap();
-            provider
-                .storage_mut()
-                .set_item(StorageKind::Session, "https://example.com", "tab", "1")
-                .unwrap();
+            assert!(provider.is_dirty());
             provider.flush().unwrap();
+            assert!(!provider.is_dirty());
+            assert!(state_file.exists());
         }
 
         // Reopen from disk in a fresh provider instance.
