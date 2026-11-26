@@ -1,0 +1,9 @@
+[package]
+name = "snowkite-state"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Storage-agnostic state provider traits (cookies, Web Storage) for Snowkite."
+
+[lints]
+workspace = true
