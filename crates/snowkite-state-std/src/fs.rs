@@ -191,8 +191,17 @@ mod tests {
 
         {
             let mut provider = FsStateProvider::open(&state_file).unwrap();
-            let cookie =
-                Cookie::parse_set_cookie("token=xyz; Path=/; Secure", "example.com", "/").unwrap();
+            let cookie = Cookie {
+                name: "token".into(),
+                value: "xyz".into(),
+                domain: "example.com".into(),
+                path: "/".into(),
+                secure: true,
+                http_only: true,
+                host_only: true,
+                same_site: Some(SameSite::Strict),
+                expires_at_ms: Some(1_900_000_000_000),
+            };
             provider.cookies_mut().set_cookie(cookie).unwrap();
             provider
                 .storage_mut()
@@ -207,13 +216,11 @@ mod tests {
 
         // Reopen from disk in a fresh provider instance.
         let reloaded = FsStateProvider::open(&state_file).unwrap();
-        assert_eq!(
-            reloaded
-                .cookies()
-                .cookie_header("example.com", "/", true, true)
-                .unwrap(),
-            "token=xyz"
-        );
+        let cookies = reloaded.cookies().get_all_cookies().unwrap();
+        assert_eq!(cookies.len(), 1);
+        assert_eq!(cookies[0].name, "token");
+        assert_eq!(cookies[0].value, "xyz");
+        assert_eq!(cookies[0].same_site, Some(SameSite::Strict));
         assert_eq!(
             reloaded
                 .storage()

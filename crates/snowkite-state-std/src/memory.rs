@@ -1,7 +1,6 @@
 //! Ephemeral in-memory [`StateProvider`] for stateless sessions and e2e tests.
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use snowkite_state::{Cookie, CookieStore, StateProvider, StateResult, StorageKind, WebStorage};
 
@@ -36,42 +35,12 @@ impl MemoryStateProvider {
     }
 }
 
-fn now_unix_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 impl CookieStore for MemoryStateProvider {
-    fn get_cookies(&self, domain: &str, path: &str, is_https: bool) -> StateResult<Vec<Cookie>> {
-        let now = now_unix_ms();
-        Ok(self
-            .cookies
-            .iter()
-            .filter(|c| !c.is_expired(now) && c.matches(domain, path, is_https))
-            .cloned()
-            .collect())
-    }
-
     fn get_all_cookies(&self) -> StateResult<Vec<Cookie>> {
-        let now = now_unix_ms();
-        Ok(self
-            .cookies
-            .iter()
-            .filter(|c| !c.is_expired(now))
-            .cloned()
-            .collect())
+        Ok(self.cookies.clone())
     }
 
     fn set_cookie(&mut self, cookie: Cookie) -> StateResult<()> {
-        let now = now_unix_ms();
-        if cookie.is_expired(now) {
-            self.cookies.retain(|c| {
-                !(c.domain == cookie.domain && c.path == cookie.path && c.name == cookie.name)
-            });
-            return Ok(());
-        }
         if let Some(existing) = self
             .cookies
             .iter_mut()
@@ -90,11 +59,10 @@ impl CookieStore for MemoryStateProvider {
         domain: Option<&str>,
         path: Option<&str>,
     ) -> StateResult<usize> {
-        let domain_norm = domain.map(|d| d.trim_start_matches('.').to_ascii_lowercase());
         let before = self.cookies.len();
         self.cookies.retain(|c| {
             let name_match = c.name == name;
-            let domain_match = domain_norm.as_deref().is_none_or(|d| c.domain == d);
+            let domain_match = domain.is_none_or(|d| c.domain.eq_ignore_ascii_case(d));
             let path_match = path.is_none_or(|p| c.path == p);
             !(name_match && domain_match && path_match)
         });
@@ -180,34 +148,42 @@ impl StateProvider for MemoryStateProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use snowkite_state::SameSite;
+
+    fn sample_cookie(name: &str, value: &str, domain: &str, path: &str) -> Cookie {
+        Cookie {
+            name: name.into(),
+            value: value.into(),
+            domain: domain.into(),
+            path: path.into(),
+            secure: true,
+            http_only: false,
+            host_only: true,
+            same_site: Some(SameSite::Lax),
+            expires_at_ms: None,
+        }
+    }
 
     #[test]
     fn memory_provider_stores_replaces_and_removes_cookies() {
         let mut provider = MemoryStateProvider::new();
-        let c1 = Cookie::parse_set_cookie("sid=v1; Path=/", "example.com", "/").unwrap();
-        let c2 = Cookie::parse_set_cookie("sid=v2; Path=/", "example.com", "/").unwrap();
-        let c3 = Cookie::parse_set_cookie("other=ok; Path=/app", "example.com", "/").unwrap();
+        provider
+            .cookies_mut()
+            .set_cookie(sample_cookie("sid", "v1", "example.com", "/"))
+            .unwrap();
+        provider
+            .cookies_mut()
+            .set_cookie(sample_cookie("sid", "v2", "example.com", "/"))
+            .unwrap();
+        provider
+            .cookies_mut()
+            .set_cookie(sample_cookie("other", "ok", "example.com", "/app"))
+            .unwrap();
 
-        provider.cookies_mut().set_cookie(c1).unwrap();
-        provider.cookies_mut().set_cookie(c2).unwrap();
-        provider.cookies_mut().set_cookie(c3).unwrap();
+        let all = provider.cookies().get_all_cookies().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].value, "v2");
 
-        assert_eq!(provider.cookies().get_all_cookies().unwrap().len(), 2);
-        assert_eq!(
-            provider
-                .cookies()
-                .cookie_header("example.com", "/", true, true)
-                .unwrap(),
-            "sid=v2"
-        );
-
-        // Max-Age=0 deletes the matching cookie.
-        let expire =
-            Cookie::parse_set_cookie("sid=; Path=/; Max-Age=0", "example.com", "/").unwrap();
-        provider.cookies_mut().set_cookie(expire).unwrap();
-        assert_eq!(provider.cookies().get_all_cookies().unwrap().len(), 1);
-
-        // CDP-style remove_cookie by name.
         assert_eq!(
             provider
                 .cookies_mut()
@@ -215,6 +191,9 @@ mod tests {
                 .unwrap(),
             1
         );
+        assert_eq!(provider.cookies().get_all_cookies().unwrap().len(), 1);
+
+        provider.cookies_mut().clear_cookies().unwrap();
         assert!(provider.cookies().get_all_cookies().unwrap().is_empty());
     }
 
