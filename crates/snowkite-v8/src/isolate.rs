@@ -136,3 +136,54 @@ impl JsRuntime {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eval_basic_js() {
+        let dom = DomHandle::new("<html><body>hello</body></html>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom);
+        assert_eq!(rt.eval_to_string("1 + 2").unwrap(), "3");
+    }
+
+    #[test]
+    fn isolates_are_stateless_and_isolated() {
+        // Sequential sessions on the same thread: drop rt_a before creating rt_b.
+        {
+            let mut rt_a = JsRuntime::new(DomHandle::new("<p>A</p>", "https://a.example/"));
+            rt_a.eval_to_string("globalThis.shared = 42").unwrap();
+            assert_eq!(rt_a.eval_to_string("globalThis.shared").unwrap(), "42");
+            assert_eq!(
+                rt_a.eval_to_string("__ksCore.baseUrl()").unwrap(),
+                "https://a.example/"
+            );
+        }
+        {
+            let mut rt_b = JsRuntime::new(DomHandle::new("<p>B</p>", "https://b.example/"));
+            assert_eq!(
+                rt_b.eval_to_string("typeof globalThis.shared").unwrap(),
+                "undefined"
+            );
+            assert_eq!(
+                rt_b.eval_to_string("__ksCore.baseUrl()").unwrap(),
+                "https://b.example/"
+            );
+        }
+
+        // Concurrent sessions on separate threads.
+        let t1 = std::thread::spawn(|| {
+            let mut rt = JsRuntime::new(DomHandle::new("<p>T1</p>", "https://t1.example/"));
+            rt.eval_to_string("globalThis.tag = 't1'; __ksCore.baseUrl() + '|' + globalThis.tag")
+                .unwrap()
+        });
+        let t2 = std::thread::spawn(|| {
+            let mut rt = JsRuntime::new(DomHandle::new("<p>T2</p>", "https://t2.example/"));
+            rt.eval_to_string("typeof globalThis.tag + '|' + __ksCore.baseUrl()")
+                .unwrap()
+        });
+        assert_eq!(t1.join().unwrap(), "https://t1.example/|t1");
+        assert_eq!(t2.join().unwrap(), "undefined|https://t2.example/");
+    }
+}

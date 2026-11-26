@@ -79,3 +79,88 @@ pub(crate) fn extract_exception(
         .map(|s| s.to_rust_string_lossy(try_catch));
     EvalError { message, stack }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{DomHandle, JsRuntime};
+
+    #[test]
+    fn eval_syntax_error_returns_err() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom);
+        let err = rt.eval_to_string("function (").unwrap_err();
+        assert!(
+            err.message.contains("SyntaxError"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn eval_runtime_exception_recovers_cleanly() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom);
+        let err = rt
+            .eval_to_string("throw new TypeError('boom')")
+            .unwrap_err();
+        assert!(
+            err.message.contains("TypeError: boom"),
+            "unexpected error: {err}"
+        );
+        // Isolate remains usable after an uncaught JS exception.
+        assert_eq!(rt.eval_to_string("1 + 1").unwrap(), "2");
+    }
+
+    #[test]
+    fn eval_runtime_exception_captures_stack_trace() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom);
+        let err = rt
+            .eval_to_string(
+                r#"
+                function innerBoom() { throw new Error("nested boom"); }
+                function outerCaller() { innerBoom(); }
+                outerCaller();
+                "#,
+            )
+            .unwrap_err();
+        assert!(
+            err.message.contains("Error: nested boom"),
+            "unexpected message: {}",
+            err.message
+        );
+        let stack = err.stack.expect("expected stack trace to be captured");
+        assert!(
+            stack.contains("innerBoom") && stack.contains("outerCaller"),
+            "expected function names in stack trace, got:\n{stack}"
+        );
+    }
+
+    #[test]
+    fn unhandled_promise_rejection_is_recorded() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom);
+
+        rt.eval_to_string("Promise.reject(new Error('async boom')); 'ok'")
+            .unwrap();
+
+        let rejections = rt.take_unhandled_rejections();
+        assert_eq!(rejections.len(), 1);
+        assert!(
+            rejections[0].contains("Error: async boom"),
+            "unexpected rejection: {:?}",
+            rejections
+        );
+        assert!(rt.take_unhandled_rejections().is_empty());
+    }
+
+    #[test]
+    fn handled_promise_rejection_is_not_recorded() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom);
+
+        rt.eval_to_string("Promise.reject(new Error('caught')).catch(() => {}); 'ok'")
+            .unwrap();
+
+        assert!(rt.take_unhandled_rejections().is_empty());
+    }
+}

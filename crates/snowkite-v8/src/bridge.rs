@@ -691,3 +691,74 @@ fn cb_pump_resource_messages(
     let dom = dom_from_scope(scope);
     dom.pump_resource_messages();
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{DomHandle, JsRuntime};
+
+    #[test]
+    fn bridge_reads_and_mutates_kitesurf_dom() {
+        let dom = DomHandle::new(
+            "<html><head><title>Snowkite</title></head><body><div id=\"app\">Hello</div></body></html>",
+            "https://example.com/",
+        );
+        let mut rt = JsRuntime::new(dom);
+
+        assert_eq!(rt.eval_to_string("__ksCore.title()").unwrap(), "Snowkite");
+        assert_eq!(
+            rt.eval_to_string("__ksCore.baseUrl()").unwrap(),
+            "https://example.com/"
+        );
+
+        let html = rt
+            .eval_to_string(
+                r#"
+                const app = __ksCore.getElementById("app");
+                __ksCore.setAttribute(app, "data-ready", "true");
+                const span = __ksCore.createElement("span");
+                const txt = __ksCore.createTextNode(" World");
+                __ksCore.appendChildNode(span, txt);
+                __ksCore.appendChildNode(app, span);
+                __ksCore.outerHtml(app);
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(
+            html,
+            r#"<div id="app" data-ready="true">Hello<span> World</span></div>"#
+        );
+
+        let app_id = rt.dom().get_element_by_id("app");
+        assert!(app_id >= 0);
+        assert_eq!(
+            rt.dom().outer_html(app_id as u32),
+            r#"<div id="app" data-ready="true">Hello<span> World</span></div>"#
+        );
+    }
+
+    #[test]
+    fn bridge_remove_and_text_methods() {
+        let dom = DomHandle::new(
+            r#"<div id="box" data-tmp="1"><p id="child">old</p></div>"#,
+            "https://example.com/",
+        );
+        let mut rt = JsRuntime::new(dom);
+
+        let inner = rt
+            .eval_to_string(
+                r#"
+                const box = __ksCore.getElementById("box");
+                const child = __ksCore.getElementById("child");
+                __ksCore.removeAttribute(box, "data-tmp");
+                __ksCore.setNodeText(child, "updated");
+                const beforeRemove = __ksCore.innerHtml(box);
+                __ksCore.removeNode(child);
+                beforeRemove + "|" + __ksCore.outerHtml(box);
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(inner, r#"<p id="child">updated</p>|<div id="box"></div>"#);
+    }
+}

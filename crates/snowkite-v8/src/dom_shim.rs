@@ -105,3 +105,80 @@ fn set_str_prop<'s>(
     target.set(scope, k.into(), v.into());
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{create_js_snapshot, DomHandle, JsRuntime};
+
+    #[test]
+    fn dom_shim_snapshot_runs_real_browser_dom_apis() {
+        let bundle_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../js/dom-shim-bundle/dist/dom-shim.bundle.js");
+        let bundle_js = std::fs::read_to_string(&bundle_path).unwrap_or_else(|e| {
+            panic!(
+                "missing dom-shim bundle at {} ({e}); run `pnpm --dir js/dom-shim-bundle run build`",
+                bundle_path.display()
+            )
+        });
+
+        let snapshot = create_js_snapshot(&bundle_js).expect("dom-shim snapshot should succeed");
+        let dom = DomHandle::new(
+            r#"<!doctype html><html><head><title>Snowkite DOM</title></head><body><div id="app" class="root"><p class="item">One</p></div></body></html>"#,
+            "https://snowkite.example/demo",
+        );
+
+        let mut rt = JsRuntime::with_dom_shim(dom, snapshot).expect("with_dom_shim should succeed");
+
+        // Internal bootstrap hooks must not leak to page scripts.
+        assert_eq!(
+            rt.eval_to_string(
+                "typeof globalThis.__ksCore + '|' + typeof globalThis.__snowkiteBootstrapDom"
+            )
+            .unwrap(),
+            "undefined|undefined"
+        );
+
+        // Standard DOM reads, queries, mutations, events, and MutationObserver.
+        let summary = rt
+            .eval_to_string(
+                r##"
+                const app = document.querySelector("#app");
+                let observed = 0;
+                const mo = new MutationObserver((records) => {
+                    observed += records.length;
+                });
+                mo.observe(app, { childList: true, attributes: true });
+
+                const btn = document.createElement("button");
+                btn.setAttribute("id", "go");
+                btn.textContent = "Click me";
+                let clicks = 0;
+                btn.addEventListener("click", () => { clicks += 1; });
+                app.appendChild(btn);
+                btn.dispatchEvent(new Event("click"));
+
+                const records = mo.takeRecords();
+                observed += records.length;
+                mo.disconnect();
+
+                [
+                    document.title,
+                    document.querySelectorAll("#app > *").length,
+                    document.getElementById("go").textContent,
+                    clicks,
+                    observed > 0,
+                ].join("|");
+                "##,
+            )
+            .unwrap();
+
+        assert_eq!(summary, "Snowkite DOM|2|Click me|1|true");
+
+        let go_id = rt.dom().get_element_by_id("go");
+        assert!(go_id >= 0);
+        assert_eq!(
+            rt.dom().outer_html(go_id as u32),
+            r#"<button id="go">Click me</button>"#
+        );
+    }
+}

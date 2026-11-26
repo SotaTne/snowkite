@@ -5,8 +5,6 @@ mod dom_shim;
 mod error;
 mod isolate;
 mod snapshot;
-#[cfg(test)]
-mod tests;
 
 pub use dom_shim::DomShimOptions;
 pub use error::EvalError;
