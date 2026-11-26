@@ -56,10 +56,20 @@ fn format_matching(
             let _ = jar.insert(sc, &synthetic_url(&c));
         }
     }
-    Ok(jar
+    let mut matched: Vec<_> = jar
         .matches(url)
         .into_iter()
         .filter(|c| include_http_only || !c.http_only().unwrap_or(false))
+        .collect();
+    // RFC 6265 §5.4: longer paths first, with deterministic name tie-breaker.
+    matched.sort_by(|a, b| {
+        b.path
+            .len()
+            .cmp(&a.path.len())
+            .then_with(|| a.name().cmp(b.name()))
+    });
+    Ok(matched
+        .into_iter()
         .map(|c| format!("{}={}", c.name(), c.value()))
         .collect::<Vec<_>>()
         .join("; "))

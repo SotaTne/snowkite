@@ -11,11 +11,11 @@ cookie_store = "0.21"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "charset", "http2"] }
 snowkite-state = { path = "../snowkite-state" }
 snowkite-v8 = { path = "../snowkite-v8" }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time"] }
 url = "2"
 
 [dev-dependencies]
 snowkite-state-std = { path = "../snowkite-state-std" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util"] }
 
 [lints]
 workspace = true
