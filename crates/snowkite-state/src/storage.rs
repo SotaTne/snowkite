@@ -26,4 +26,7 @@ pub trait WebStorage {
     fn clear(&mut self, kind: StorageKind, origin: &str) -> StateResult<()>;
 
     fn keys(&self, kind: StorageKind, origin: &str) -> StateResult<Vec<String>>;
+
+    /// Return all `(key, value)` pairs for `(kind, origin)` (used to seed page storage).
+    fn entries(&self, kind: StorageKind, origin: &str) -> StateResult<Vec<(String, String)>>;
 }

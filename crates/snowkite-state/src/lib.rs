@@ -12,7 +12,7 @@ mod error;
 mod provider;
 mod storage;
 
-pub use cookie::{format_cookie_header, Cookie, CookieStore};
+pub use cookie::{format_cookie_header, Cookie, CookieStore, SameSite};
 pub use error::{StateError, StateResult};
 pub use provider::StateProvider;
 pub use storage::{StorageKind, WebStorage};

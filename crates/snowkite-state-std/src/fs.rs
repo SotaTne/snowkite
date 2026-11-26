@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use snowkite_state::{Cookie, CookieStore, StateError, StateProvider, StateResult, WebStorage};
+use snowkite_state::{
+    Cookie, CookieStore, SameSite, StateError, StateProvider, StateResult, WebStorage,
+};
 
 use crate::MemoryStateProvider;
 
@@ -16,6 +18,33 @@ struct DiskState {
     local_storage: BTreeMap<String, BTreeMap<String, String>>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+enum DiskSameSite {
+    Strict,
+    Lax,
+    None,
+}
+
+impl From<SameSite> for DiskSameSite {
+    fn from(s: SameSite) -> Self {
+        match s {
+            SameSite::Strict => Self::Strict,
+            SameSite::Lax => Self::Lax,
+            SameSite::None => Self::None,
+        }
+    }
+}
+
+impl From<DiskSameSite> for SameSite {
+    fn from(s: DiskSameSite) -> Self {
+        match s {
+            DiskSameSite::Strict => Self::Strict,
+            DiskSameSite::Lax => Self::Lax,
+            DiskSameSite::None => Self::None,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct DiskCookie {
     name: String,
@@ -24,6 +53,16 @@ struct DiskCookie {
     path: String,
     secure: bool,
     http_only: bool,
+    #[serde(default = "default_true")]
+    host_only: bool,
+    #[serde(default)]
+    same_site: Option<DiskSameSite>,
+    #[serde(default)]
+    expires_at_ms: Option<i64>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl From<&Cookie> for DiskCookie {
@@ -35,6 +74,9 @@ impl From<&Cookie> for DiskCookie {
             path: c.path.clone(),
             secure: c.secure,
             http_only: c.http_only,
+            host_only: c.host_only,
+            same_site: c.same_site.map(DiskSameSite::from),
+            expires_at_ms: c.expires_at_ms,
         }
     }
 }
@@ -48,6 +90,9 @@ impl From<DiskCookie> for Cookie {
             path: c.path,
             secure: c.secure,
             http_only: c.http_only,
+            host_only: c.host_only,
+            same_site: c.same_site.map(SameSite::from),
+            expires_at_ms: c.expires_at_ms,
         }
     }
 }
