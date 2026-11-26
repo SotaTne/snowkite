@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "types": ["@cloudflare/workers-types"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@kitesurf/jsrpc-types/*": ["../../vendor/jsrpc-types/src/*.ts"],
+      "@opentelemetry/api": ["./src/otel-stub.ts"],
+      "devtools-protocol": ["./node_modules/devtools-protocol"],
+      "webmcp-types": ["./node_modules/webmcp-types"]
+    }
+  },
+  "include": [
+    "src/editing-stub.ts",
+    "src/otel-stub.ts",
+    "src/web-globals.ts",
+    "../../vendor/page-script/src/internal-state.ts",
+    "../../vendor/jsrpc-types/src/**/*.ts"
+  ]
+}

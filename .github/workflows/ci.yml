@@ -79,7 +79,7 @@ jobs:
           path: |
             .xtask-cache
             vendor
-          key: upstream-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream.lock', 'patches/**') }}
+          key: upstream-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream.toml', 'upstream.lock', 'patches/**') }}
           restore-keys: |
             upstream-${{ runner.os }}-${{ runner.arch }}-
 
@@ -116,6 +116,13 @@ jobs:
 
       - name: Upstream sync status
         run: cargo xtask status
+
+      - name: Build dom-shim bundle (typecheck + rolldown)
+        run: |
+          command -v pnpm >/dev/null 2>&1 || npm install -g pnpm
+          pnpm --dir js/dom-shim-bundle install --frozen-lockfile
+          pnpm --dir js/dom-shim-bundle run typecheck
+          pnpm --dir js/dom-shim-bundle run build
 
       - name: Check kitesurf-core (native-host, ci profile)
         env:

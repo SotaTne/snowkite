@@ -31,10 +31,12 @@ dir = "vendor"
 patches_dir = "patches"
 
 [vendor.copy]
-kitesurf-core      = { from = "packages/core", exclude = [".cargo", "target", "pkg"] }
-dom-shim           = { from = "packages/dom-shim", exclude = ["node_modules", "dist"] }
-tests              = { from = ["tests/pw-tests.json", "tests/pw-expectations.json"] }
-playwright-patches = { from = "scripts/patches/playwright", to = "vendor/tests/playwright-patches" }
+kitesurf-core              = { from = "packages/core", exclude = [".cargo", "target", "pkg"], allow_patches = true }
+dom-shim                   = { from = "packages/dom-shim", exclude = ["node_modules", "dist"] }
+page-script-internal-state = { from = ["packages/page-script/src/internal-state.ts"], to = "vendor/page-script/src" }
+jsrpc-types                = { from = "packages/jsrpc-types", exclude = ["node_modules", "dist"] }
+tests                      = { from = ["tests/pw-tests.json", "tests/pw-expectations.json"] }
+playwright-patches         = { from = "scripts/patches/playwright", to = "vendor/tests/playwright-patches" }
 
 [vendor.patched-crates-io]
 crates = { from = "scripts/patches" }
