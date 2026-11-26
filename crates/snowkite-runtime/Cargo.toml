@@ -15,7 +15,7 @@ url = "2"
 
 [dev-dependencies]
 snowkite-state-std = { path = "../snowkite-state-std" }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util"] }
+tokio = { version = "1", features = ["rt", "macros"] }
 
 [lints]
 workspace = true

@@ -1,19 +1,33 @@
 //! High-level [`Browser`] driving HTTP navigation, cookie state, and [`Page`] creation.
 
+use std::future::Future;
+
 use reqwest::header::{COOKIE, LOCATION, SET_COOKIE};
 use reqwest::redirect::Policy;
-use snowkite_state::StateProvider;
+use snowkite_state::{CookieStore, StateProvider};
 use url::Url;
 
 use crate::cookies::{apply_set_cookie_header, cookie_header_for_url, document_cookie_string};
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::page::Page;
 
-const MAX_REDIRECTS: usize = 10;
+/// Matches WHATWG Fetch and Kitesurf's `MAX_REDIRECT_HOPS`.
+pub const MAX_REDIRECT_HOPS: usize = 20;
 
-struct FetchedDocument {
-    final_url: Url,
-    html: String,
+/// Single-hop HTTP response consumed by [`walk_redirects`].
+pub(crate) struct HopResponse {
+    pub status: u16,
+    pub location: Option<String>,
+    pub set_cookies: Vec<String>,
+    pub body: String,
+}
+
+/// Final outcome of [`walk_redirects`].
+pub(crate) struct WalkResult {
+    pub final_url: Url,
+    pub body: String,
+    #[allow(dead_code)]
+    pub hops: usize,
 }
 
 /// Stateless-core browser session parameterized by any [`StateProvider`].
@@ -27,8 +41,7 @@ impl<S: StateProvider> Browser<S> {
     /// Create a new browser using `state` for persistence and `dom_shim_snapshot`
     /// (produced by [`snowkite_v8::create_js_snapshot`]) for fast page startup.
     pub fn new(state: S, dom_shim_snapshot: Vec<u8>) -> RuntimeResult<Self> {
-        // Handle redirects manually so we capture Set-Cookie on every hop and
-        // send domain/path-scoped Cookie headers from `StateProvider`.
+        // Handle redirects manually so each hop applies cookie policy via `StateProvider`.
         let client = reqwest::Client::builder()
             .redirect(Policy::none())
             .user_agent("Snowkite/0.1")
@@ -51,51 +64,113 @@ impl<S: StateProvider> Browser<S> {
     /// Navigate to `url`, following redirects while syncing cookies via `self.state`,
     /// then boot a live [`Page`].
     pub async fn goto(&mut self, url: &str) -> RuntimeResult<Page> {
+        let client = self.client.clone();
+        self.goto_with(url, move |hop_url, cookie_hdr| {
+            let client = client.clone();
+            async move { send_reqwest(&client, hop_url, cookie_hdr).await }
+        })
+        .await
+    }
+
+    /// Core navigation pipeline parameterized by a single-hop `fetch_hop` closure
+    /// (mirrors Kitesurf's `walkRedirects({ fetchHop })` design for zero-I/O testing).
+    pub(crate) async fn goto_with<F, Fut>(&mut self, url: &str, fetch_hop: F) -> RuntimeResult<Page>
+    where
+        F: FnMut(Url, Option<String>) -> Fut,
+        Fut: Future<Output = RuntimeResult<HopResponse>>,
+    {
         let target = Url::parse(url)?;
-        let doc = self.fetch_document(target).await?;
-        let initial_cookie = document_cookie_string(self.state.cookies(), &doc.final_url)?;
+        let walk = walk_redirects(target, self.state.cookies_mut(), fetch_hop).await?;
+        let initial_cookie = document_cookie_string(self.state.cookies(), &walk.final_url)?;
         Page::load(
-            doc.final_url,
-            &doc.html,
+            walk.final_url,
+            &walk.body,
             &initial_cookie,
             self.dom_shim_snapshot.clone(),
         )
     }
+}
 
-    async fn fetch_document(&mut self, mut current: Url) -> RuntimeResult<FetchedDocument> {
-        for _ in 0..=MAX_REDIRECTS {
-            let mut req = self.client.get(current.clone());
-            if let Some(cookie_hdr) = cookie_header_for_url(self.state.cookies(), &current)? {
-                req = req.header(COOKIE, cookie_hdr);
-            }
+/// Follow HTTP redirects (`301/302/303/307/308`) up to [`MAX_REDIRECT_HOPS`],
+/// attaching `Cookie` headers and recording `Set-Cookie` headers on every hop.
+pub(crate) async fn walk_redirects<F, Fut>(
+    mut current: Url,
+    cookies: &mut dyn CookieStore,
+    mut fetch_hop: F,
+) -> RuntimeResult<WalkResult>
+where
+    F: FnMut(Url, Option<String>) -> Fut,
+    Fut: Future<Output = RuntimeResult<HopResponse>>,
+{
+    for hops in 0..=MAX_REDIRECT_HOPS {
+        let cookie_hdr = cookie_header_for_url(cookies, &current)?;
+        let resp = fetch_hop(current.clone(), cookie_hdr).await?;
 
-            let resp = req.send().await?;
-
-            for val in resp.headers().get_all(SET_COOKIE) {
-                if let Ok(raw) = val.to_str() {
-                    apply_set_cookie_header(self.state.cookies_mut(), raw, &current)?;
-                }
-            }
-
-            if resp.status().is_redirection() {
-                if let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) {
-                    current = current.join(loc)?;
-                    continue;
-                }
-            }
-
-            let html = resp.text().await?;
-            return Ok(FetchedDocument {
-                final_url: current,
-                html,
-            });
+        for raw in &resp.set_cookies {
+            apply_set_cookie_header(cookies, raw, &current)?;
         }
 
-        Err(RuntimeError::TooManyRedirects {
-            url: current.to_string(),
-            max: MAX_REDIRECTS,
-        })
+        if is_redirect_status(resp.status) {
+            if let Some(loc) = resp.location.as_deref() {
+                if hops == MAX_REDIRECT_HOPS {
+                    return Err(RuntimeError::TooManyRedirects {
+                        url: current.to_string(),
+                        max: MAX_REDIRECT_HOPS,
+                    });
+                }
+                current = current.join(loc)?;
+                continue;
+            }
+        }
+
+        return Ok(WalkResult {
+            final_url: current,
+            body: resp.body,
+            hops,
+        });
     }
+
+    Err(RuntimeError::TooManyRedirects {
+        url: current.to_string(),
+        max: MAX_REDIRECT_HOPS,
+    })
+}
+
+fn is_redirect_status(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+async fn send_reqwest(
+    client: &reqwest::Client,
+    url: Url,
+    cookie_hdr: Option<String>,
+) -> RuntimeResult<HopResponse> {
+    let mut req = client.get(url);
+    if let Some(hdr) = cookie_hdr {
+        req = req.header(COOKIE, hdr);
+    }
+
+    let resp = req.send().await?;
+    let status = resp.status().as_u16();
+    let location = resp
+        .headers()
+        .get(LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let set_cookies = resp
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_owned))
+        .collect();
+    let body = resp.text().await?;
+
+    Ok(HopResponse {
+        status,
+        location,
+        set_cookies,
+        body,
+    })
 }
 
 #[cfg(test)]
@@ -103,71 +178,6 @@ mod tests {
     use super::*;
     use snowkite_state_std::MemoryStateProvider;
     use snowkite_v8::create_js_snapshot;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    async fn spawn_test_server() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    break;
-                };
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    let n = socket.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let path = req
-                        .lines()
-                        .next()
-                        .and_then(|l| l.split_whitespace().nth(1))
-                        .unwrap_or("/");
-                    let cookie_hdr = req
-                        .lines()
-                        .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
-                        .map(|l| l.split_once(':').map(|(_, v)| v.trim()).unwrap_or(""))
-                        .unwrap_or("");
-
-                    let response = if path == "/login" {
-                        concat!(
-                            "HTTP/1.1 302 Found\r\n",
-                            "Location: /dashboard\r\n",
-                            "Set-Cookie: sid=secret123; Path=/; HttpOnly\r\n",
-                            "Set-Cookie: theme=dark; Path=/\r\n",
-                            "Content-Length: 0\r\n",
-                            "Connection: close\r\n\r\n",
-                        )
-                        .to_string()
-                    } else {
-                        let body = format!(
-                            concat!(
-                                "<!doctype html><html><head><title>Dashboard</title></head>",
-                                "<body>",
-                                "<div id=\"server-cookie\">{cookie_hdr}</div>",
-                                "<div id=\"greeting\">initial</div>",
-                                "<script>",
-                                "const g = document.getElementById('greeting');",
-                                "g.textContent = 'js:' + document.cookie;",
-                                "</script>",
-                                "</body></html>",
-                            ),
-                            cookie_hdr = cookie_hdr
-                        );
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            body.len(),
-                            body
-                        )
-                    };
-                    let _ = socket.write_all(response.as_bytes()).await;
-                });
-            }
-        });
-
-        format!("http://{addr}")
-    }
 
     #[tokio::test]
     async fn browser_goto_follows_redirect_persists_cookies_and_runs_inline_scripts() {
@@ -181,21 +191,61 @@ mod tests {
         });
         let snapshot = create_js_snapshot(&bundle_js).expect("snapshot should succeed");
 
-        let base_url = spawn_test_server().await;
+        let mut seen = Vec::new();
         let mut browser = Browser::new(MemoryStateProvider::new(), snapshot).unwrap();
 
-        let mut page = browser.goto(&format!("{base_url}/login")).await.unwrap();
+        let mut page = browser
+            .goto_with("https://a.test/login", |url, cookie_hdr| {
+                seen.push((url.to_string(), cookie_hdr.clone()));
+                let resp = if url.path() == "/login" {
+                    HopResponse {
+                        status: 302,
+                        location: Some("/dashboard".to_string()),
+                        set_cookies: vec![
+                            "sid=secret123; Path=/; HttpOnly".to_string(),
+                            "theme=dark; Path=/".to_string(),
+                        ],
+                        body: String::new(),
+                    }
+                } else {
+                    let seen_cookie = cookie_hdr.unwrap_or_default();
+                    HopResponse {
+                        status: 200,
+                        location: None,
+                        set_cookies: Vec::new(),
+                        body: format!(
+                            concat!(
+                                "<!doctype html><html><head><title>Dashboard</title></head>",
+                                "<body>",
+                                "<div id=\"server-cookie\">{seen_cookie}</div>",
+                                "<div id=\"greeting\">initial</div>",
+                                "<script>",
+                                "const g = document.getElementById('greeting');",
+                                "g.textContent = 'js:' + document.cookie;",
+                                "</script>",
+                                "</body></html>",
+                            ),
+                            seen_cookie = seen_cookie
+                        ),
+                    }
+                };
+                async move { Ok(resp) }
+            })
+            .await
+            .unwrap();
 
-        assert_eq!(page.url().path(), "/dashboard");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].0, "https://a.test/login");
+        assert_eq!(seen[0].1, None);
+        assert_eq!(seen[1].0, "https://a.test/dashboard");
+
+        assert_eq!(page.url().as_str(), "https://a.test/dashboard");
         assert_eq!(page.title(), "Dashboard");
 
         let server_seen = page
             .eval_to_string("document.getElementById('server-cookie').textContent")
             .unwrap();
-        assert!(
-            server_seen.contains("sid=secret123") && server_seen.contains("theme=dark"),
-            "unexpected server Cookie header: {server_seen}"
-        );
+        assert_eq!(server_seen, "sid=secret123; theme=dark");
 
         let greeting = page
             .eval_to_string("document.getElementById('greeting').textContent")
@@ -210,5 +260,33 @@ mod tests {
             browser.state().cookies().get_all_cookies().unwrap().len(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn walk_redirects_enforces_max_redirect_hops() {
+        let mut state = MemoryStateProvider::new();
+        let err = walk_redirects(
+            Url::parse("https://a.test/loop").unwrap(),
+            state.cookies_mut(),
+            |_, _| async {
+                Ok(HopResponse {
+                    status: 302,
+                    location: Some("/loop".to_string()),
+                    set_cookies: Vec::new(),
+                    body: String::new(),
+                })
+            },
+        )
+        .await
+        .err()
+        .expect("redirect loop should error");
+
+        assert!(matches!(
+            err,
+            RuntimeError::TooManyRedirects {
+                max: MAX_REDIRECT_HOPS,
+                ..
+            }
+        ));
     }
 }
