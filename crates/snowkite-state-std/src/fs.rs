@@ -1,0 +1,191 @@
+//! File-backed [`StateProvider`] using `std::fs` with atomic JSON writes.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use snowkite_state::{Cookie, CookieStore, StateError, StateProvider, StateResult, WebStorage};
+
+use crate::MemoryStateProvider;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct DiskState {
+    version: u32,
+    cookies: Vec<DiskCookie>,
+    local_storage: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DiskCookie {
+    name: String,
+    value: String,
+    domain: String,
+    path: String,
+    secure: bool,
+    http_only: bool,
+}
+
+impl From<&Cookie> for DiskCookie {
+    fn from(c: &Cookie) -> Self {
+        Self {
+            name: c.name.clone(),
+            value: c.value.clone(),
+            domain: c.domain.clone(),
+            path: c.path.clone(),
+            secure: c.secure,
+            http_only: c.http_only,
+        }
+    }
+}
+
+impl From<DiskCookie> for Cookie {
+    fn from(c: DiskCookie) -> Self {
+        Self {
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path,
+            secure: c.secure,
+            http_only: c.http_only,
+        }
+    }
+}
+
+/// Local JSON-file-backed [`StateProvider`].
+///
+/// Cookies and `StorageKind::Local` (`localStorage`) are loaded on [`Self::open`]
+/// and atomically written on [`StateProvider::flush`]. `StorageKind::Session`
+/// (`sessionStorage`) remains ephemeral in memory, matching browser semantics.
+#[derive(Debug)]
+pub struct FsStateProvider {
+    path: PathBuf,
+    inner: MemoryStateProvider,
+}
+
+impl FsStateProvider {
+    /// Open an existing state file or initialize an empty provider targeting `path`.
+    pub fn open(path: impl AsRef<Path>) -> StateResult<Self> {
+        let path = path.as_ref().to_path_buf();
+        let mut inner = MemoryStateProvider::new();
+
+        if path.exists() {
+            let raw = fs::read_to_string(&path)
+                .map_err(|e| StateError::Io(format!("read {}: {e}", path.display())))?;
+            let disk: DiskState = serde_json::from_str(&raw)
+                .map_err(|e| StateError::Serialization(format!("parse {}: {e}", path.display())))?;
+            inner.cookies = disk.cookies.into_iter().map(Cookie::from).collect();
+            inner.local_storage = disk.local_storage;
+        }
+
+        Ok(Self { path, inner })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl StateProvider for FsStateProvider {
+    fn cookies(&self) -> &dyn CookieStore {
+        &self.inner
+    }
+
+    fn cookies_mut(&mut self) -> &mut dyn CookieStore {
+        &mut self.inner
+    }
+
+    fn storage(&self) -> &dyn WebStorage {
+        &self.inner
+    }
+
+    fn storage_mut(&mut self) -> &mut dyn WebStorage {
+        &mut self.inner
+    }
+
+    fn flush(&mut self) -> StateResult<()> {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| StateError::Io(format!("mkdir {}: {e}", parent.display())))?;
+            }
+        }
+
+        let disk = DiskState {
+            version: 1,
+            cookies: self.inner.cookies.iter().map(DiskCookie::from).collect(),
+            local_storage: self.inner.local_storage.clone(),
+        };
+        let json = serde_json::to_string_pretty(&disk)
+            .map_err(|e| StateError::Serialization(e.to_string()))?;
+
+        let tmp = self.path.with_extension("json.tmp");
+        fs::write(&tmp, json)
+            .map_err(|e| StateError::Io(format!("write {}: {e}", tmp.display())))?;
+        fs::rename(&tmp, &self.path).map_err(|e| {
+            StateError::Io(format!(
+                "rename {} -> {}: {e}",
+                tmp.display(),
+                self.path.display()
+            ))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snowkite_state::StorageKind;
+
+    #[test]
+    fn fs_provider_persists_cookies_and_local_storage_but_not_session_storage() {
+        let dir =
+            std::env::temp_dir().join(format!("snowkite-state-fs-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let state_file = dir.join("profile/state.json");
+
+        {
+            let mut provider = FsStateProvider::open(&state_file).unwrap();
+            let cookie =
+                Cookie::parse_set_cookie("token=xyz; Path=/; Secure", "example.com", "/").unwrap();
+            provider.cookies_mut().set_cookie(cookie).unwrap();
+            provider
+                .storage_mut()
+                .set_item(StorageKind::Local, "https://example.com", "theme", "dark")
+                .unwrap();
+            provider
+                .storage_mut()
+                .set_item(StorageKind::Session, "https://example.com", "tab", "1")
+                .unwrap();
+            provider.flush().unwrap();
+        }
+
+        // Reopen from disk in a fresh provider instance.
+        let reloaded = FsStateProvider::open(&state_file).unwrap();
+        assert_eq!(
+            reloaded
+                .cookies()
+                .cookie_header("example.com", "/", true, true)
+                .unwrap(),
+            "token=xyz"
+        );
+        assert_eq!(
+            reloaded
+                .storage()
+                .get_item(StorageKind::Local, "https://example.com", "theme")
+                .unwrap()
+                .as_deref(),
+            Some("dark")
+        );
+        // sessionStorage must not persist across sessions.
+        assert_eq!(
+            reloaded
+                .storage()
+                .get_item(StorageKind::Session, "https://example.com", "tab")
+                .unwrap(),
+            None
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
