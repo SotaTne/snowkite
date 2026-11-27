@@ -8,7 +8,7 @@ use reqwest::StatusCode;
 use snowkite_state::{CookieStore, StateProvider};
 use url::Url;
 
-use crate::cookies::{apply_set_cookie_header, cookie_header_for_url, document_cookie_string};
+use crate::cookies::{apply_set_cookie_header, cookie_header_for_url};
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::page::Page;
 
@@ -82,13 +82,14 @@ impl<S: StateProvider> Browser<S> {
     {
         let target = Url::parse(url)?;
         let walk = walk_redirects(target, self.state.cookies_mut(), fetch_hop).await?;
-        let initial_cookie = document_cookie_string(self.state.cookies(), &walk.final_url)?;
-        Page::load(
+        let mut page = Page::load_with_state(
             walk.final_url,
             &walk.body,
-            &initial_cookie,
+            &self.state,
             self.dom_shim_snapshot.clone(),
-        )
+        )?;
+        page.sync_state(&mut self.state)?;
+        Ok(page)
     }
 }
 
@@ -296,5 +297,68 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn browser_persists_js_cookie_and_storage_writes_across_navigations() {
+        let bundle_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../js/dom-shim-bundle/dist/dom-shim.bundle.js");
+        let bundle_js = std::fs::read_to_string(&bundle_path).unwrap();
+        let snapshot = create_js_snapshot(&bundle_js).expect("snapshot should succeed");
+
+        let mut browser = Browser::new(MemoryStateProvider::new(), snapshot).unwrap();
+
+        // Navigation 1: server sets HttpOnly `sid`; JS writes `js_tok`, attempts to
+        // overwrite `sid` (must be ignored), and writes localStorage / sessionStorage.
+        let _page1 = browser
+            .goto_with("https://a.test/start", |_, _| async {
+                Ok(HopResponse {
+                    status: StatusCode::OK,
+                    location: None,
+                    set_cookies: vec!["sid=server; Path=/; HttpOnly".to_string()],
+                    body: concat!(
+                        "<!doctype html><html><body><script>",
+                        "document.cookie = 'js_tok=abc; Path=/';",
+                        "document.cookie = 'sid=hacked; Path=/';",
+                        "localStorage.setItem('user', 'alice');",
+                        "sessionStorage.setItem('tab', '42');",
+                        "</script></body></html>",
+                    )
+                    .to_string(),
+                })
+            })
+            .await
+            .unwrap();
+
+        // Navigation 2: verify HTTP Cookie header and seeded Web Storage.
+        let mut received_cookie = None;
+        let mut page2 = browser
+            .goto_with("https://a.test/next", |_, cookie_hdr| {
+                received_cookie = cookie_hdr;
+                async {
+                    Ok(HopResponse {
+                        status: StatusCode::OK,
+                        location: None,
+                        set_cookies: Vec::new(),
+                        body: "<!doctype html><html><body>next</body></html>".to_string(),
+                    })
+                }
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            received_cookie.as_deref(),
+            Some("js_tok=abc; sid=server"),
+            "JS cookie must be sent and HttpOnly sid must remain intact"
+        );
+        assert_eq!(
+            page2
+                .eval_to_string(
+                    "localStorage.getItem('user') + '|' + sessionStorage.getItem('tab')"
+                )
+                .unwrap(),
+            "alice|42"
+        );
     }
 }

@@ -20,10 +20,11 @@ pub fn init_v8() {
     });
 }
 
-/// Owns a `v8::OwnedIsolate` and its `v8::Global<v8::Context>` with guaranteed
-/// drop ordering: `context` MUST be declared before `isolate` so the global
-/// handle is released while its owning isolate is still alive.
+/// Owns a `v8::OwnedIsolate`, its `v8::Global<v8::Context>`, and optional private
+/// runtime hooks with guaranteed drop ordering: global handles MUST be declared
+/// before `isolate` so they are released while their owning isolate is still alive.
 struct V8Context {
+    hooks: Option<v8::Global<v8::Object>>,
     context: v8::Global<v8::Context>,
     isolate: v8::OwnedIsolate,
 }
@@ -35,7 +36,11 @@ impl V8Context {
             let context = v8::Context::new(handle_scope, Default::default());
             v8::Global::new(handle_scope, context)
         };
-        Self { context, isolate }
+        Self {
+            hooks: None,
+            context,
+            isolate,
+        }
     }
 }
 
@@ -116,15 +121,15 @@ impl JsRuntime {
         Ok(out)
     }
 
-    /// Invoke a global function `globalThis[fn_name](core, opts)` where `core`
-    /// is the native `DomHandle` bridge object and `opts` is a plain JS object
-    /// populated from `string_options`.
-    pub(crate) fn call_global_with_core(
+    /// Invoke `globalThis[fn_name](core, opts)` and retain the returned hooks object
+    /// privately on this runtime (invisible to page scripts).
+    pub(crate) fn bootstrap_dom_shim(
         &mut self,
         fn_name: &str,
         string_options: &[(&str, &str)],
+        pair_list_options: &[(&str, &[(String, String)])],
     ) -> Result<(), EvalError> {
-        self.with_scope(|tc| {
+        let hooks = self.with_scope(|tc| {
             let global = tc.get_current_context().global(tc);
             let key = v8::String::new(tc, fn_name)
                 .ok_or_else(|| EvalError::message("failed to allocate global function key"))?;
@@ -135,14 +140,89 @@ impl JsRuntime {
                 .map_err(|_| EvalError::message(format!("`{fn_name}` is not a function")))?;
 
             let core_obj = bridge::create_core_object(tc);
-            let js_opts = new_string_object(tc, string_options)?;
+            let js_opts = new_options_object(tc, string_options, pair_list_options)?;
 
-            if func
-                .call(tc, global.into(), &[core_obj.into(), js_opts.into()])
-                .is_none()
-            {
+            let Some(ret) = func.call(tc, global.into(), &[core_obj.into(), js_opts.into()]) else {
                 return Err(extract_exception(tc));
+            };
+            let hooks_obj = v8::Local::<v8::Object>::try_from(ret)
+                .map_err(|_| EvalError::message(format!("`{fn_name}` did not return hooks")))?;
+            Ok(v8::Global::new(tc, hooks_obj))
+        })?;
+        self.v8.hooks = Some(hooks);
+        Ok(())
+    }
+
+    pub(crate) fn call_hook_string_vec(&mut self, method: &str) -> Result<Vec<String>, EvalError> {
+        let Some(hooks) = self.v8.hooks.clone() else {
+            return Ok(Vec::new());
+        };
+        self.with_scope(|tc| {
+            let ret = invoke_hook(tc, &hooks, method, &[])?;
+            let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
+                return Ok(Vec::new());
+            };
+            let mut out = Vec::with_capacity(arr.length() as usize);
+            for i in 0..arr.length() {
+                if let Some(elem) = arr.get_index(tc, i) {
+                    if let Some(s) = elem.to_string(tc) {
+                        out.push(s.to_rust_string_lossy(tc));
+                    }
+                }
             }
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn call_hook_string_tuples(
+        &mut self,
+        method: &str,
+    ) -> Result<Vec<[String; 4]>, EvalError> {
+        let Some(hooks) = self.v8.hooks.clone() else {
+            return Ok(Vec::new());
+        };
+        self.with_scope(|tc| {
+            let ret = invoke_hook(tc, &hooks, method, &[])?;
+            let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
+                return Ok(Vec::new());
+            };
+            let mut out = Vec::with_capacity(arr.length() as usize);
+            for i in 0..arr.length() {
+                let Some(entry) = arr.get_index(tc, i) else {
+                    continue;
+                };
+                let Ok(tuple) = v8::Local::<v8::Array>::try_from(entry) else {
+                    continue;
+                };
+                if tuple.length() < 4 {
+                    continue;
+                }
+                let mut parts = [String::new(), String::new(), String::new(), String::new()];
+                for (j, slot) in parts.iter_mut().enumerate() {
+                    if let Some(val) = tuple.get_index(tc, j as u32) {
+                        if let Some(s) = val.to_string(tc) {
+                            *slot = s.to_rust_string_lossy(tc);
+                        }
+                    }
+                }
+                out.push(parts);
+            }
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn call_hook_with_string(
+        &mut self,
+        method: &str,
+        arg: &str,
+    ) -> Result<(), EvalError> {
+        let Some(hooks) = self.v8.hooks.clone() else {
+            return Ok(());
+        };
+        self.with_scope(|tc| {
+            let v8_arg = v8::String::new(tc, arg)
+                .ok_or_else(|| EvalError::message("failed to allocate V8 hook argument"))?;
+            invoke_hook(tc, &hooks, method, &[v8_arg.into()])?;
             Ok(())
         })
     }
@@ -176,17 +256,52 @@ impl JsRuntime {
     }
 }
 
-fn new_string_object<'s>(
+fn invoke_hook<'s>(
+    tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, 's, v8::HandleScope<'_>>>,
+    hooks: &v8::Global<v8::Object>,
+    method: &str,
+    args: &[v8::Local<'s, v8::Value>],
+) -> Result<v8::Local<'s, v8::Value>, EvalError> {
+    let hooks_obj = v8::Local::new(tc, hooks);
+    let key = v8::String::new(tc, method)
+        .ok_or_else(|| EvalError::message("failed to allocate V8 hook key"))?;
+    let val = hooks_obj
+        .get(tc, key.into())
+        .ok_or_else(|| EvalError::message(format!("missing runtime hook `{method}`")))?;
+    let func = v8::Local::<v8::Function>::try_from(val)
+        .map_err(|_| EvalError::message(format!("runtime hook `{method}` is not a function")))?;
+    func.call(tc, hooks_obj.into(), args)
+        .ok_or_else(|| extract_exception(tc))
+}
+
+fn new_options_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    entries: &[(&str, &str)],
+    string_entries: &[(&str, &str)],
+    pair_lists: &[(&str, &[(String, String)])],
 ) -> Result<v8::Local<'s, v8::Object>, EvalError> {
     let obj = v8::Object::new(scope);
-    for &(key, value) in entries {
+    for &(key, value) in string_entries {
         let k = v8::String::new(scope, key)
             .ok_or_else(|| EvalError::message("failed to allocate V8 option key"))?;
         let v = v8::String::new(scope, value)
             .ok_or_else(|| EvalError::message("failed to allocate V8 option value"))?;
         obj.set(scope, k.into(), v.into());
+    }
+    for &(key, pairs) in pair_lists {
+        let k = v8::String::new(scope, key)
+            .ok_or_else(|| EvalError::message("failed to allocate V8 option key"))?;
+        let arr = v8::Array::new(scope, pairs.len() as i32);
+        for (idx, (pk, pv)) in pairs.iter().enumerate() {
+            let pair = v8::Array::new(scope, 2);
+            let v8_pk = v8::String::new(scope, pk)
+                .ok_or_else(|| EvalError::message("failed to allocate V8 storage key"))?;
+            let v8_pv = v8::String::new(scope, pv)
+                .ok_or_else(|| EvalError::message("failed to allocate V8 storage value"))?;
+            pair.set_index(scope, 0, v8_pk.into());
+            pair.set_index(scope, 1, v8_pv.into());
+            arr.set_index(scope, idx as u32, pair.into());
+        }
+        obj.set(scope, k.into(), arr.into());
     }
     Ok(obj)
 }

@@ -1,5 +1,6 @@
 import "./web-globals.ts";
 import { buildDocument } from "../../../vendor/dom-shim/src/index.ts";
+import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
 
 const BOOTSTRAP_HOOK = "__snowkiteBootstrapDom";
 
@@ -15,10 +16,21 @@ const INTERNAL_BAG_KEYS = new Set([
   "applyDeclarativeShadowRoots",
 ]);
 
+type BootstrapOpts = Parameters<typeof buildDocument>[1] & {
+  initialLocalStorage?: ReadonlyArray<readonly [string, string]>;
+  initialSessionStorage?: ReadonlyArray<readonly [string, string]>;
+};
+
+export interface SnowkiteRuntimeHooks {
+  drainCookieWrites: () => string[];
+  setCookieString: (s: string) => void;
+  drainStorageOps: () => StorageOpTuple[];
+}
+
 function bootstrapDom(
   core: Parameters<typeof buildDocument>[0],
-  opts: Parameters<typeof buildDocument>[1],
-): ReturnType<typeof buildDocument> {
+  opts: BootstrapOpts,
+): SnowkiteRuntimeHooks {
   const g = globalThis as Record<string, unknown>;
   // One-shot hook: remove immediately so page scripts never observe it.
   delete g[BOOTSTRAP_HOOK];
@@ -39,7 +51,18 @@ function bootstrapDom(
       // Skip non-configurable built-in globals.
     }
   }
-  return bag;
+
+  const drainStorageOps = installWebStorage(
+    g,
+    opts.initialLocalStorage,
+    opts.initialSessionStorage,
+  );
+
+  return {
+    drainCookieWrites: bag.drainCookieWrites,
+    setCookieString: bag.setCookieString,
+    drainStorageOps,
+  };
 }
 
 Object.defineProperty(globalThis, BOOTSTRAP_HOOK, {

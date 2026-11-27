@@ -1,8 +1,10 @@
 //! Single loaded browser page combining its URL, DOM, and V8 `JsRuntime`.
 
-use snowkite_v8::{DomHandle, DomShimOptions, JsRuntime};
+use snowkite_state::{StateProvider, StorageKind};
+use snowkite_v8::{DomHandle, DomShimOptions, JsRuntime, JsStorageOp};
 use url::Url;
 
+use crate::cookies::{apply_document_cookie_write, document_cookie_string};
 use crate::error::RuntimeResult;
 
 /// Inline classic `<script>` elements: excludes external `<script src="...">`
@@ -29,15 +31,74 @@ impl Page {
         initial_cookie_string: &str,
         dom_shim_snapshot: Vec<u8>,
     ) -> RuntimeResult<Self> {
-        let dom = DomHandle::new(html, url.as_str());
         let opts = DomShimOptions {
             page_url: url.to_string(),
             initial_cookie_string: initial_cookie_string.to_string(),
+            ..DomShimOptions::default()
         };
-        let runtime = JsRuntime::with_dom_shim_options(dom, dom_shim_snapshot, &opts)?;
+        Self::load_with_options(url, html, &opts, dom_shim_snapshot)
+    }
+
+    /// Materialize a page seeded with cookies and Web Storage from `state`.
+    pub fn load_with_state<S: StateProvider>(
+        url: Url,
+        html: &str,
+        state: &S,
+        dom_shim_snapshot: Vec<u8>,
+    ) -> RuntimeResult<Self> {
+        let origin = url.origin().ascii_serialization();
+        let initial_cookie_string = document_cookie_string(state.cookies(), &url)?;
+        let initial_local_storage = state.storage().entries(StorageKind::Local, &origin)?;
+        let initial_session_storage = state.storage().entries(StorageKind::Session, &origin)?;
+        let opts = DomShimOptions {
+            page_url: url.to_string(),
+            initial_cookie_string,
+            initial_local_storage,
+            initial_session_storage,
+        };
+        Self::load_with_options(url, html, &opts, dom_shim_snapshot)
+    }
+
+    fn load_with_options(
+        url: Url,
+        html: &str,
+        opts: &DomShimOptions,
+        dom_shim_snapshot: Vec<u8>,
+    ) -> RuntimeResult<Self> {
+        let dom = DomHandle::new(html, url.as_str());
+        let runtime = JsRuntime::with_dom_shim_options(dom, dom_shim_snapshot, opts)?;
         let mut page = Self { url, runtime };
         page.run_inline_scripts()?;
         Ok(page)
+    }
+
+    /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`
+    /// mutations back into `state` and refresh the script-visible `document.cookie`.
+    pub fn sync_state<S: StateProvider>(&mut self, state: &mut S) -> RuntimeResult<()> {
+        let cookie_writes = self.runtime.drain_cookie_writes()?;
+        if !cookie_writes.is_empty() {
+            for raw in cookie_writes {
+                apply_document_cookie_write(state.cookies_mut(), &raw, &self.url)?;
+            }
+            let updated = document_cookie_string(state.cookies(), &self.url)?;
+            self.runtime.set_cookie_string(&updated)?;
+        }
+
+        let origin = self.url.origin().ascii_serialization();
+        for op in self.runtime.drain_storage_ops()? {
+            match op {
+                JsStorageOp::Set { kind, key, value } => {
+                    state.storage_mut().set_item(kind, &origin, &key, &value)?;
+                }
+                JsStorageOp::Remove { kind, key } => {
+                    state.storage_mut().remove_item(kind, &origin, &key)?;
+                }
+                JsStorageOp::Clear { kind } => {
+                    state.storage_mut().clear(kind, &origin)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn url(&self) -> &Url {
@@ -86,6 +147,7 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use snowkite_state_std::MemoryStateProvider;
     use snowkite_v8::create_js_snapshot;
 
     fn test_snapshot() -> Vec<u8> {
@@ -126,6 +188,60 @@ mod tests {
             page.eval_to_string("document.getElementById('out').textContent")
                 .unwrap(),
             "1:theme=dark,2"
+        );
+    }
+
+    #[test]
+    fn page_syncs_cookies_and_web_storage_with_state_provider() {
+        let mut state = MemoryStateProvider::new();
+        let origin = "https://a.test";
+        state
+            .storage_mut()
+            .set_item(StorageKind::Local, origin, "seeded", "yes")
+            .unwrap();
+
+        let html = concat!(
+            "<!doctype html><html><body><script>",
+            "document.cookie = 'tok=xyz; Path=/';",
+            "localStorage.setItem('user', 'alice');",
+            "sessionStorage.setItem('step', '1');",
+            "</script></body></html>",
+        );
+        let mut page = Page::load_with_state(
+            Url::parse("https://a.test/app").unwrap(),
+            html,
+            &state,
+            test_snapshot(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            page.eval_to_string("localStorage.getItem('seeded') + '|' + localStorage.user")
+                .unwrap(),
+            "yes|alice"
+        );
+
+        page.sync_state(&mut state).unwrap();
+
+        assert_eq!(
+            state
+                .storage()
+                .get_item(StorageKind::Local, origin, "user")
+                .unwrap()
+                .as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            state
+                .storage()
+                .get_item(StorageKind::Session, origin, "step")
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            document_cookie_string(state.cookies(), page.url()).unwrap(),
+            "tok=xyz"
         );
     }
 }
