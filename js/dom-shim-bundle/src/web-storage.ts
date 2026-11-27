@@ -3,6 +3,7 @@
 // the native host can sync them back to `snowkite-state::WebStorage`.
 
 import type { Storage as IdlStorage } from "../../../vendor/dom-shim/src/idl/types.generated.ts";
+import { finalizeInterface } from "../../../vendor/dom-shim/src/webidl.ts";
 
 export type StorageKindName = "local" | "session";
 export type StorageOpTuple =
@@ -63,16 +64,7 @@ export class Storage implements IdlStorage {
   }
 }
 
-for (const name of ["length", "key", "getItem", "setItem", "removeItem", "clear"]) {
-  const desc = Object.getOwnPropertyDescriptor(Storage.prototype, name);
-  if (desc) {
-    Object.defineProperty(Storage.prototype, name, { ...desc, enumerable: true });
-  }
-}
-Object.defineProperty(Storage.prototype, Symbol.toStringTag, {
-  value: "Storage",
-  configurable: true,
-});
+finalizeInterface(Storage, { name: "Storage" });
 
 function createTrackedArea(
   kind: StorageKindName,
