@@ -37,6 +37,33 @@ pub fn apply_set_cookie_header(
     }
 }
 
+/// Apply a `document.cookie = "..."` write from page script to `store`.
+/// Per RFC 6265 §5.3 (and Kitesurf's `setFromDocumentCookie`), scripts cannot
+/// set `HttpOnly` cookies or overwrite/expire an existing `HttpOnly` cookie.
+pub fn apply_document_cookie_write(
+    store: &mut dyn CookieStore,
+    raw: &str,
+    page_url: &Url,
+) -> StateResult<bool> {
+    let Ok(parsed) = StoreCookie::parse(raw, page_url) else {
+        return Ok(false);
+    };
+    if parsed.http_only().unwrap_or(false) {
+        return Ok(false);
+    }
+    let candidate = from_store_cookie(&parsed);
+    let existing_http_only = store.get_all_cookies()?.into_iter().any(|c| {
+        c.http_only
+            && c.name == candidate.name
+            && c.domain == candidate.domain
+            && c.path == candidate.path
+    });
+    if existing_http_only {
+        return Ok(false);
+    }
+    apply_set_cookie_header(store, raw, page_url)
+}
+
 /// Build the HTTP `Cookie` request header for `url` (includes `HttpOnly` cookies).
 pub fn cookie_header_for_url(store: &dyn CookieStore, url: &Url) -> StateResult<Option<String>> {
     let formatted = format_matching(store, url, true)?;
@@ -202,5 +229,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cookie_header_for_url(state.cookies(), &sub).unwrap(), None);
+    }
+
+    #[test]
+    fn document_cookie_write_cannot_create_or_overwrite_http_only() {
+        let mut state = MemoryStateProvider::new();
+        let origin = Url::parse("https://a.test/app").unwrap();
+
+        assert!(apply_set_cookie_header(
+            state.cookies_mut(),
+            "sid=secret; Path=/; HttpOnly",
+            &origin
+        )
+        .unwrap());
+
+        // Script cannot set HttpOnly or overwrite existing HttpOnly cookie.
+        assert!(
+            !apply_document_cookie_write(state.cookies_mut(), "sid=hacked; Path=/", &origin)
+                .unwrap()
+        );
+        assert!(!apply_document_cookie_write(
+            state.cookies_mut(),
+            "bad=1; Path=/; HttpOnly",
+            &origin
+        )
+        .unwrap());
+        // Normal script cookie write succeeds.
+        assert!(
+            apply_document_cookie_write(state.cookies_mut(), "pref=dark; Path=/", &origin).unwrap()
+        );
+
+        assert_eq!(
+            cookie_header_for_url(state.cookies(), &origin)
+                .unwrap()
+                .as_deref(),
+            Some("pref=dark; sid=secret")
+        );
+        assert_eq!(
+            document_cookie_string(state.cookies(), &origin).unwrap(),
+            "pref=dark"
+        );
     }
 }

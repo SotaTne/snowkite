@@ -9,18 +9,44 @@ use crate::isolate::JsRuntime;
 
 const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
 
-/// Options passed to Kitesurf's `buildDocument(core, opts)`.
+/// Which Web Storage area a JS mutation targeted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsStorageArea {
+    Local,
+    Session,
+}
+
+/// A single mutation recorded from JS `localStorage` / `sessionStorage`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsStorageOp {
+    Set {
+        area: JsStorageArea,
+        key: String,
+        value: String,
+    },
+    Remove {
+        area: JsStorageArea,
+        key: String,
+    },
+    Clear {
+        area: JsStorageArea,
+    },
+}
+
+/// Options passed to Kitesurf's `buildDocument(core, opts)` and Web Storage bootstrap.
 #[derive(Debug, Clone, Default)]
 pub struct DomShimOptions {
     pub page_url: String,
     pub initial_cookie_string: String,
+    pub initial_local_storage: Vec<(String, String)>,
+    pub initial_session_storage: Vec<(String, String)>,
 }
 
 impl DomShimOptions {
     pub fn for_url(page_url: impl Into<String>) -> Self {
         Self {
             page_url: page_url.into(),
-            initial_cookie_string: String::new(),
+            ..Self::default()
         }
     }
 }
@@ -44,14 +70,48 @@ impl JsRuntime {
         opts: &DomShimOptions,
     ) -> Result<Self, EvalError> {
         let mut rt = Self::from_snapshot_raw(dom, dom_shim_snapshot);
-        rt.call_global_with_core(
+        rt.bootstrap_dom_shim(
             BOOTSTRAP_HOOK,
             &[
                 ("pageUrl", &opts.page_url),
                 ("initialCookieString", &opts.initial_cookie_string),
             ],
+            &[
+                ("initialLocalStorage", &opts.initial_local_storage),
+                ("initialSessionStorage", &opts.initial_session_storage),
+            ],
         )?;
         Ok(rt)
+    }
+
+    /// Drain raw `document.cookie = "..."` writes queued by page scripts.
+    pub fn drain_cookie_writes(&mut self) -> Result<Vec<String>, EvalError> {
+        self.call_hook_string_vec("drainCookieWrites")
+    }
+
+    /// Replace the script-visible `document.cookie` snapshot inside `dom-shim`.
+    pub fn set_cookie_string(&mut self, cookie_string: &str) -> Result<(), EvalError> {
+        self.call_hook_with_string("setCookieString", cookie_string)
+    }
+
+    /// Drain Web Storage mutations recorded from `localStorage` / `sessionStorage`.
+    pub fn drain_storage_ops(&mut self) -> Result<Vec<JsStorageOp>, EvalError> {
+        let raw_ops = self.call_hook_string_tuples("drainStorageOps")?;
+        let mut ops = Vec::with_capacity(raw_ops.len());
+        for [area_str, op_str, key, value] in raw_ops {
+            let area = match area_str.as_str() {
+                "local" => JsStorageArea::Local,
+                "session" => JsStorageArea::Session,
+                _ => continue,
+            };
+            match op_str.as_str() {
+                "set" => ops.push(JsStorageOp::Set { area, key, value }),
+                "remove" => ops.push(JsStorageOp::Remove { area, key }),
+                "clear" => ops.push(JsStorageOp::Clear { area }),
+                _ => {}
+            }
+        }
+        Ok(ops)
     }
 }
 
