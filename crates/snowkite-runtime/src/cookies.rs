@@ -9,7 +9,7 @@ use snowkite_state::{Cookie, CookieStore, SameSite, StateResult};
 use url::Url;
 
 /// Apply a `Set-Cookie` header to `store` using `cookie_store`'s RFC 6265 parser
-/// and Public Suffix validation. Returns `true` if the header was accepted.
+/// and domain/expiry validation. Returns `true` if the header was accepted.
 pub fn apply_set_cookie_header(
     store: &mut dyn CookieStore,
     raw: &str,
