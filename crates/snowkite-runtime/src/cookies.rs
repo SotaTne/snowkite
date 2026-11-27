@@ -8,6 +8,9 @@ use cookie_store::{
 use snowkite_state::{Cookie, CookieStore, SameSite, StateResult};
 use url::Url;
 
+const NANOS_PER_MILLI: i128 = 1_000_000;
+const ROOT_PATH: &str = "/";
+
 /// Apply a `Set-Cookie` header to `store` using `cookie_store`'s RFC 6265 parser
 /// and domain/expiry validation. Returns `true` if the header was accepted.
 pub fn apply_set_cookie_header(
@@ -52,8 +55,8 @@ fn format_matching(
 ) -> StateResult<String> {
     let mut jar = RfcCookieStore::default();
     for c in store.get_all_cookies()? {
-        if let Some(sc) = to_store_cookie(&c) {
-            let _ = jar.insert(sc, &synthetic_url(&c));
+        if let Some((sc, origin)) = to_store_cookie(&c) {
+            let _ = jar.insert(sc, &origin);
         }
     }
     let mut matched: Vec<_> = jar
@@ -87,7 +90,7 @@ fn from_store_cookie(c: &StoreCookie<'_>) -> Cookie {
         cookie::SameSite::None => SameSite::None,
     });
     let expires_at_ms = match c.expires {
-        CookieExpiration::AtUtc(dt) => Some((dt.unix_timestamp_nanos() / 1_000_000) as i64),
+        CookieExpiration::AtUtc(dt) => Some((dt.unix_timestamp_nanos() / NANOS_PER_MILLI) as i64),
         CookieExpiration::SessionEnd => None,
     };
     Cookie {
@@ -103,7 +106,8 @@ fn from_store_cookie(c: &StoreCookie<'_>) -> Cookie {
     }
 }
 
-fn to_store_cookie(c: &Cookie) -> Option<StoreCookie<'static>> {
+fn to_store_cookie(c: &Cookie) -> Option<(StoreCookie<'static>, Url)> {
+    let origin = synthetic_url(c)?;
     let mut raw = RawCookie::build((c.name.clone(), c.value.clone()))
         .path(c.path.clone())
         .secure(c.secure)
@@ -119,23 +123,29 @@ fn to_store_cookie(c: &Cookie) -> Option<StoreCookie<'static>> {
         });
     }
     if let Some(ms) = c.expires_at_ms {
-        let nanos = i128::from(ms) * 1_000_000;
+        let nanos = i128::from(ms) * NANOS_PER_MILLI;
         if let Ok(dt) = cookie::time::OffsetDateTime::from_unix_timestamp_nanos(nanos) {
             raw = raw.expires(dt);
         }
     }
-    StoreCookie::try_from_raw_cookie(&raw.build(), &synthetic_url(c)).ok()
+    let sc = StoreCookie::try_from_raw_cookie(&raw.build(), &origin).ok()?;
+    Some((sc, origin))
 }
 
-fn synthetic_url(c: &Cookie) -> Url {
+/// Reconstruct a synthetic origin URL for feeding a stored [`Cookie`] back into
+/// `cookie_store`. Returns `None` for malformed entries (fail-closed, never falls
+/// back to `localhost`).
+fn synthetic_url(c: &Cookie) -> Option<Url> {
+    if c.domain.is_empty() {
+        return None;
+    }
     let scheme = if c.secure { "https" } else { "http" };
-    let path = if c.path.starts_with('/') {
+    let path = if c.path.starts_with(ROOT_PATH) {
         c.path.as_str()
     } else {
-        "/"
+        ROOT_PATH
     };
-    Url::parse(&format!("{scheme}://{}{path}", c.domain))
-        .unwrap_or_else(|_| Url::parse("https://localhost/").unwrap())
+    Url::parse(&format!("{scheme}://{}{path}", c.domain)).ok()
 }
 
 #[cfg(test)]

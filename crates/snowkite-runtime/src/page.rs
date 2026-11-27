@@ -5,6 +5,15 @@ use url::Url;
 
 use crate::error::RuntimeResult;
 
+/// Inline classic `<script>` elements: excludes external `<script src="...">`
+/// and non-JavaScript data blocks (e.g. `type="application/json"`, `type="module"`).
+const INLINE_CLASSIC_SCRIPT_SELECTOR: &str = concat!(
+    "script:not([src]):not([type]), ",
+    "script:not([src])[type=\"\"], ",
+    "script:not([src])[type=\"text/javascript\" i], ",
+    "script:not([src])[type=\"application/javascript\" i]",
+);
+
 /// A live browser page navigated by [`crate::Browser`].
 pub struct Page {
     url: Url,
@@ -57,25 +66,15 @@ impl Page {
         let script_ids = self
             .runtime
             .dom()
-            .query_selector_all_native("script")
+            .query_selector_all_native(INLINE_CLASSIC_SCRIPT_SELECTOR)
             .unwrap_or_default();
 
-        let mut sources = Vec::new();
-        for id in script_ids {
-            if id < 0 {
-                continue;
-            }
-            let uid = id as u32;
-            let outer = self.runtime.dom().outer_html(uid);
-            let open_tag = outer.split('>').next().unwrap_or("");
-            if has_src_attr(open_tag) {
-                continue;
-            }
-            let code = self.runtime.dom().text_content(uid);
-            if !code.trim().is_empty() {
-                sources.push(code);
-            }
-        }
+        let sources: Vec<String> = script_ids
+            .into_iter()
+            .filter_map(|id| u32::try_from(id).ok())
+            .map(|uid| self.runtime.dom().text_content(uid))
+            .filter(|code| !code.trim().is_empty())
+            .collect();
 
         for code in sources {
             self.runtime.eval_to_string(&code)?;
@@ -84,7 +83,49 @@ impl Page {
     }
 }
 
-fn has_src_attr(open_tag: &str) -> bool {
-    let lower = open_tag.to_ascii_lowercase();
-    lower.contains(" src=") || lower.contains("\tsrc=") || lower.contains("\nsrc=")
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snowkite_v8::create_js_snapshot;
+
+    fn test_snapshot() -> Vec<u8> {
+        let bundle_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../js/dom-shim-bundle/dist/dom-shim.bundle.js");
+        let bundle_js = std::fs::read_to_string(&bundle_path).unwrap_or_else(|e| {
+            panic!(
+                "missing dom-shim bundle at {} ({e}); run `pnpm --dir js/dom-shim-bundle run build`",
+                bundle_path.display()
+            )
+        });
+        create_js_snapshot(&bundle_js).expect("snapshot should succeed")
+    }
+
+    #[test]
+    fn page_load_runs_inline_classic_scripts_and_skips_external_or_data_scripts() {
+        let html = concat!(
+            "<!doctype html><html><head><title>Page Load Test</title></head><body>",
+            "<div id=\"out\"></div>",
+            "<script>document.getElementById('out').textContent = '1:' + document.cookie;</script>",
+            "<script type=\"text/javascript\">document.getElementById('out').textContent += ',2';</script>",
+            "<script src=\"/external.js\">throw new Error('must not run external');</script>",
+            "<script type=\"application/json\">{\"not\": \"js\"}</script>",
+            "<script type=\"module\">throw new Error('must not run module as classic');</script>",
+            "</body></html>",
+        );
+
+        let mut page = Page::load(
+            Url::parse("https://a.test/page").unwrap(),
+            html,
+            "theme=dark",
+            test_snapshot(),
+        )
+        .unwrap();
+
+        assert_eq!(page.title(), "Page Load Test");
+        assert_eq!(
+            page.eval_to_string("document.getElementById('out').textContent")
+                .unwrap(),
+            "1:theme=dark,2"
+        );
+    }
 }
