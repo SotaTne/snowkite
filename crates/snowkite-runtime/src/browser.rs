@@ -4,6 +4,7 @@ use std::future::Future;
 
 use reqwest::header::{COOKIE, LOCATION, SET_COOKIE};
 use reqwest::redirect::Policy;
+use reqwest::StatusCode;
 use snowkite_state::{CookieStore, StateProvider};
 use url::Url;
 
@@ -16,7 +17,7 @@ pub const MAX_REDIRECT_HOPS: usize = 20;
 
 /// Single-hop HTTP response consumed by [`walk_redirects`].
 pub(crate) struct HopResponse {
-    pub status: u16,
+    pub status: StatusCode,
     pub location: Option<String>,
     pub set_cookies: Vec<String>,
     pub body: String,
@@ -136,8 +137,15 @@ where
     })
 }
 
-fn is_redirect_status(status: u16) -> bool {
-    matches!(status, 301 | 302 | 303 | 307 | 308)
+fn is_redirect_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT
+    )
 }
 
 async fn send_reqwest(
@@ -151,7 +159,7 @@ async fn send_reqwest(
     }
 
     let resp = req.send().await?;
-    let status = resp.status().as_u16();
+    let status = resp.status();
     let location = resp
         .headers()
         .get(LOCATION)
@@ -199,7 +207,7 @@ mod tests {
                 seen.push((url.to_string(), cookie_hdr.clone()));
                 let resp = if url.path() == "/login" {
                     HopResponse {
-                        status: 302,
+                        status: StatusCode::FOUND,
                         location: Some("/dashboard".to_string()),
                         set_cookies: vec![
                             "sid=secret123; Path=/; HttpOnly".to_string(),
@@ -210,7 +218,7 @@ mod tests {
                 } else {
                     let seen_cookie = cookie_hdr.unwrap_or_default();
                     HopResponse {
-                        status: 200,
+                        status: StatusCode::OK,
                         location: None,
                         set_cookies: Vec::new(),
                         body: format!(
@@ -270,7 +278,7 @@ mod tests {
             state.cookies_mut(),
             |_, _| async {
                 Ok(HopResponse {
-                    status: 302,
+                    status: StatusCode::FOUND,
                     location: Some("/loop".to_string()),
                     set_cookies: Vec::new(),
                     body: String::new(),
