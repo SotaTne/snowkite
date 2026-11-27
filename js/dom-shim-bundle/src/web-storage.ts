@@ -2,6 +2,8 @@
 // Kitesurf's `packages/page-script/src/web-storage.ts`, recording mutations so
 // the native host can sync them back to `snowkite-state::WebStorage`.
 
+import type { Storage as IdlStorage } from "../../../vendor/dom-shim/src/idl/types.generated.ts";
+
 export type StorageKindName = "local" | "session";
 export type StorageOpTuple =
   | [StorageKindName, "set", string, string]
@@ -32,7 +34,7 @@ function requireArgs(method: string, needed: number, present: number): void {
   );
 }
 
-export class Storage {
+export class Storage implements IdlStorage {
   constructor() {
     throw new TypeError("Illegal constructor");
   }
