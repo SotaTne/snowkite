@@ -4,24 +4,18 @@
 
 import type { Storage as IdlStorage } from "../../../vendor/dom-shim/src/idl/types.generated.ts";
 import { finalizeInterface } from "../../../vendor/dom-shim/src/webidl.ts";
+import type {
+  LocalStorageOp,
+  WebStorageParams,
+} from "../../../vendor/jsrpc-types/src/page-script.ts";
 
-export type StorageKindName = "local" | "session";
-export type StorageOpTuple =
-  | [StorageKindName, "set", string, string]
-  | [StorageKindName, "remove", string, ""]
-  | [StorageKindName, "clear", "", ""];
+type StorageAreaName = Extract<WebStorageParams, { op: "apply" }>["area"];
+export type StorageOpTuple = [StorageAreaName, LocalStorageOp["op"], string, string];
+type TrackedArea = ReturnType<typeof createTrackedArea>;
 
-interface StorageArea {
-  get(key: string): string | null;
-  set(key: string, value: string): void;
-  remove(key: string): void;
-  clear(): void;
-  keys(): string[];
-}
+const areas = new WeakMap<object, TrackedArea>();
 
-const areas = new WeakMap<object, StorageArea>();
-
-function areaOf(self: unknown): StorageArea {
+function areaOf(self: unknown): TrackedArea {
   const area = typeof self === "object" && self !== null ? areas.get(self) : undefined;
   if (!area) throw new TypeError("Illegal invocation");
   return area;
@@ -67,10 +61,10 @@ export class Storage implements IdlStorage {
 finalizeInterface(Storage, { name: "Storage" });
 
 function createTrackedArea(
-  kind: StorageKindName,
+  kind: StorageAreaName,
   initial: ReadonlyArray<readonly [string, string]> | undefined,
   log: StorageOpTuple[],
-): StorageArea {
+) {
   const map = new Map<string, string>();
   if (initial) {
     for (const [k, v] of initial) {
@@ -78,27 +72,27 @@ function createTrackedArea(
     }
   }
   return {
-    get: (key) => map.get(key) ?? null,
-    set: (key, value) => {
+    get: (key: string): string | null => map.get(key) ?? null,
+    set: (key: string, value: string): void => {
       map.set(key, value);
       log.push([kind, "set", key, value]);
     },
-    remove: (key) => {
+    remove: (key: string): void => {
       if (map.delete(key)) {
         log.push([kind, "remove", key, ""]);
       }
     },
-    clear: () => {
+    clear: (): void => {
       if (map.size > 0) {
         map.clear();
         log.push([kind, "clear", "", ""]);
       }
     },
-    keys: () => Array.from(map.keys()),
+    keys: (): string[] => Array.from(map.keys()),
   };
 }
 
-function createStorageObject(area: StorageArea): Storage {
+function createStorageObject(area: TrackedArea): Storage {
   const target = Object.create(Storage.prototype) as Storage;
   areas.set(target, area);
   const proxy = new Proxy(target, {

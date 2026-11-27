@@ -3,33 +3,27 @@
 use std::borrow::Cow;
 
 use kitesurf_core::DomHandle;
+use snowkite_state::StorageKind;
 
 use crate::error::EvalError;
 use crate::isolate::JsRuntime;
 
 const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
 
-/// Which Web Storage area a JS mutation targeted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JsStorageArea {
-    Local,
-    Session,
-}
-
 /// A single mutation recorded from JS `localStorage` / `sessionStorage`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsStorageOp {
     Set {
-        area: JsStorageArea,
+        kind: StorageKind,
         key: String,
         value: String,
     },
     Remove {
-        area: JsStorageArea,
+        kind: StorageKind,
         key: String,
     },
     Clear {
-        area: JsStorageArea,
+        kind: StorageKind,
     },
 }
 
@@ -99,15 +93,15 @@ impl JsRuntime {
         let raw_ops = self.call_hook_string_tuples("drainStorageOps")?;
         let mut ops = Vec::with_capacity(raw_ops.len());
         for [area_str, op_str, key, value] in raw_ops {
-            let area = match area_str.as_str() {
-                "local" => JsStorageArea::Local,
-                "session" => JsStorageArea::Session,
+            let kind = match area_str.as_str() {
+                "local" => StorageKind::Local,
+                "session" => StorageKind::Session,
                 _ => continue,
             };
             match op_str.as_str() {
-                "set" => ops.push(JsStorageOp::Set { area, key, value }),
-                "remove" => ops.push(JsStorageOp::Remove { area, key }),
-                "clear" => ops.push(JsStorageOp::Clear { area }),
+                "set" => ops.push(JsStorageOp::Set { kind, key, value }),
+                "remove" => ops.push(JsStorageOp::Remove { kind, key }),
+                "clear" => ops.push(JsStorageOp::Clear { kind }),
                 _ => {}
             }
         }

@@ -1,7 +1,7 @@
 //! Single loaded browser page combining its URL, DOM, and V8 `JsRuntime`.
 
 use snowkite_state::{StateProvider, StorageKind};
-use snowkite_v8::{DomHandle, DomShimOptions, JsRuntime, JsStorageArea, JsStorageOp};
+use snowkite_v8::{DomHandle, DomShimOptions, JsRuntime, JsStorageOp};
 use url::Url;
 
 use crate::cookies::{apply_document_cookie_write, document_cookie_string};
@@ -87,18 +87,14 @@ impl Page {
         let origin = self.url.origin().ascii_serialization();
         for op in self.runtime.drain_storage_ops()? {
             match op {
-                JsStorageOp::Set { area, key, value } => {
-                    state
-                        .storage_mut()
-                        .set_item(to_storage_kind(area), &origin, &key, &value)?;
+                JsStorageOp::Set { kind, key, value } => {
+                    state.storage_mut().set_item(kind, &origin, &key, &value)?;
                 }
-                JsStorageOp::Remove { area, key } => {
-                    state
-                        .storage_mut()
-                        .remove_item(to_storage_kind(area), &origin, &key)?;
+                JsStorageOp::Remove { kind, key } => {
+                    state.storage_mut().remove_item(kind, &origin, &key)?;
                 }
-                JsStorageOp::Clear { area } => {
-                    state.storage_mut().clear(to_storage_kind(area), &origin)?;
+                JsStorageOp::Clear { kind } => {
+                    state.storage_mut().clear(kind, &origin)?;
                 }
             }
         }
@@ -145,13 +141,6 @@ impl Page {
             self.runtime.eval_to_string(&code)?;
         }
         Ok(())
-    }
-}
-
-fn to_storage_kind(area: JsStorageArea) -> StorageKind {
-    match area {
-        JsStorageArea::Local => StorageKind::Local,
-        JsStorageArea::Session => StorageKind::Session,
     }
 }
 
