@@ -1,5 +1,5 @@
 import "./web-globals.ts";
-import { buildDocument } from "../../../vendor/dom-shim/src/index.ts";
+import { buildDocument } from "@kitesurf/dom-shim/index.ts";
 import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
 
 const BOOTSTRAP_HOOK = "__snowkiteBootstrapDom";

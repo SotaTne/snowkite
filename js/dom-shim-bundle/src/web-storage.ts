@@ -2,12 +2,12 @@
 // Kitesurf's `packages/page-script/src/web-storage.ts`, recording mutations so
 // the native host can sync them back to `snowkite-state::WebStorage`.
 
-import type { Storage as IdlStorage } from "../../../vendor/dom-shim/src/idl/types.generated.ts";
-import { finalizeInterface } from "../../../vendor/dom-shim/src/webidl.ts";
+import type { Storage as IdlStorage } from "@kitesurf/dom-shim/idl/types.generated.ts";
+import { finalizeInterface } from "@kitesurf/dom-shim/webidl.ts";
 import type {
   LocalStorageOp,
   WebStorageParams,
-} from "../../../vendor/jsrpc-types/src/page-script.ts";
+} from "@kitesurf/jsrpc-types/page-script";
 
 type StorageAreaName = Extract<WebStorageParams, { op: "apply" }>["area"];
 export type StorageOpTuple = [StorageAreaName, LocalStorageOp["op"], string, string];

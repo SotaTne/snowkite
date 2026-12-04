@@ -11,6 +11,7 @@
     "isolatedModules": true,
     "allowImportingTsExtensions": true,
     "paths": {
+      "@kitesurf/dom-shim/*": ["../../vendor/dom-shim/src/*"],
       "@kitesurf/jsrpc-types/*": ["../../vendor/jsrpc-types/src/*.ts"],
       "@opentelemetry/api": ["./src/otel-stub.ts"],
       "devtools-protocol": ["./node_modules/devtools-protocol"],
