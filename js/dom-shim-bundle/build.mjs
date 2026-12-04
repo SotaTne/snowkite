@@ -8,18 +8,13 @@ const ENTRY = resolve(__dirname, "src/entry.ts");
 const DIST_DIR = resolve(__dirname, "dist");
 const OUT_FILE = resolve(DIST_DIR, "dom-shim.bundle.js");
 
-const OTEL_STUB = resolve(__dirname, "src/otel-stub.ts");
 const EDITING_STUB = resolve(__dirname, "src/editing-stub.ts");
-
 const EDITING_IMPL_RE = /(^|\/)editing\/implementation(\.js|\.ts)?$/;
 
 /** @type {import("rolldown").Plugin} */
 const snowkiteStubsPlugin = {
   name: "snowkite-dom-shim-stubs",
   resolveId(source) {
-    if (source === "@opentelemetry/api") {
-      return OTEL_STUB;
-    }
     if (EDITING_IMPL_RE.test(source)) {
       return EDITING_STUB;
     }
@@ -32,6 +27,7 @@ async function main() {
 
   const bundle = await rolldown({
     input: ENTRY,
+    tsconfig: resolve(__dirname, "tsconfig.json"),
     plugins: [snowkiteStubsPlugin],
   });
 
