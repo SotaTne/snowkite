@@ -18,10 +18,11 @@
     }
   },
   "include": [
-    "src/editing-stub.ts",
-    "src/otel-stub.ts",
-    "src/web-globals.ts",
+    "src/**/*.ts",
     "../../vendor/page-script/src/internal-state.ts",
     "../../vendor/jsrpc-types/src/**/*.ts"
+  ],
+  "exclude": [
+    "src/entry.ts"
   ]
 }
