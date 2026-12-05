@@ -142,9 +142,9 @@ impl JsRuntime {
             let core_obj = bridge::create_core_object(tc);
             let js_opts = new_options_object(tc, string_options, pair_list_options)?;
 
-            let Some(ret) = func.call(tc, global.into(), &[core_obj.into(), js_opts.into()]) else {
-                return Err(extract_exception(tc));
-            };
+            let ret = func
+                .call(tc, global.into(), &[core_obj.into(), js_opts.into()])
+                .ok_or_else(|| extract_exception(tc))?;
             let hooks_obj = v8::Local::<v8::Object>::try_from(ret)
                 .map_err(|_| EvalError::message(format!("`{fn_name}` did not return hooks")))?;
             Ok(v8::Global::new(tc, hooks_obj))
@@ -162,14 +162,13 @@ impl JsRuntime {
             let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
                 return Ok(Vec::new());
             };
-            let mut out = Vec::with_capacity(arr.length() as usize);
-            for i in 0..arr.length() {
-                if let Some(elem) = arr.get_index(tc, i) {
-                    if let Some(s) = elem.to_string(tc) {
-                        out.push(s.to_rust_string_lossy(tc));
-                    }
-                }
-            }
+            let out = (0..arr.length())
+                .filter_map(|i| {
+                    arr.get_index(tc, i)
+                        .and_then(|elem| elem.to_string(tc))
+                        .map(|s| s.to_rust_string_lossy(tc))
+                })
+                .collect();
             Ok(out)
         })
     }
@@ -186,27 +185,21 @@ impl JsRuntime {
             let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
                 return Ok(Vec::new());
             };
-            let mut out = Vec::with_capacity(arr.length() as usize);
-            for i in 0..arr.length() {
-                let Some(entry) = arr.get_index(tc, i) else {
-                    continue;
-                };
-                let Ok(tuple) = v8::Local::<v8::Array>::try_from(entry) else {
-                    continue;
-                };
-                if tuple.length() < 4 {
-                    continue;
-                }
-                let mut parts = [String::new(), String::new(), String::new(), String::new()];
-                for (j, slot) in parts.iter_mut().enumerate() {
-                    if let Some(val) = tuple.get_index(tc, j as u32) {
-                        if let Some(s) = val.to_string(tc) {
-                            *slot = s.to_rust_string_lossy(tc);
-                        }
-                    }
-                }
-                out.push(parts);
-            }
+            let out = (0..arr.length())
+                .filter_map(|i| {
+                    let tuple = arr
+                        .get_index(tc, i)
+                        .and_then(|entry| v8::Local::<v8::Array>::try_from(entry).ok())
+                        .filter(|t| t.length() >= 4)?;
+                    Some(std::array::from_fn(|j| {
+                        tuple
+                            .get_index(tc, j as u32)
+                            .and_then(|val| val.to_string(tc))
+                            .map(|s| s.to_rust_string_lossy(tc))
+                            .unwrap_or_default()
+                    }))
+                })
+                .collect();
             Ok(out)
         })
     }
@@ -242,12 +235,9 @@ impl JsRuntime {
         self.with_scope(|tc| {
             let code = v8::String::new(tc, source)
                 .ok_or_else(|| EvalError::message("failed to allocate V8 source string"))?;
-            let Some(script) = v8::Script::compile(tc, code, None) else {
-                return Err(extract_exception(tc));
-            };
-            let Some(result) = script.run(tc) else {
-                return Err(extract_exception(tc));
-            };
+            let result = v8::Script::compile(tc, code, None)
+                .and_then(|script| script.run(tc))
+                .ok_or_else(|| extract_exception(tc))?;
             Ok(result
                 .to_string(tc)
                 .map(|s| s.to_rust_string_lossy(tc))
