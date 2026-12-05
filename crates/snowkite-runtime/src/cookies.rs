@@ -80,12 +80,7 @@ fn format_matching(
     url: &Url,
     include_http_only: bool,
 ) -> StateResult<String> {
-    let mut jar = RfcCookieStore::default();
-    for c in store.get_all_cookies()? {
-        if let Some((sc, origin)) = to_store_cookie(&c) {
-            let _ = jar.insert(sc, &origin);
-        }
-    }
+    let jar = jar_from_store(store)?;
     let mut matched: Vec<_> = jar
         .matches(url)
         .into_iter()
@@ -103,6 +98,16 @@ fn format_matching(
         .map(|c| format!("{}={}", c.name(), c.value()))
         .collect::<Vec<_>>()
         .join("; "))
+}
+
+fn jar_from_store(store: &dyn CookieStore) -> StateResult<RfcCookieStore> {
+    let mut jar = RfcCookieStore::default();
+    for c in store.get_all_cookies()? {
+        if let Some((sc, origin)) = to_store_cookie(&c) {
+            let _ = jar.insert(sc, &origin);
+        }
+    }
+    Ok(jar)
 }
 
 fn from_store_cookie(c: &StoreCookie<'_>) -> Cookie {
