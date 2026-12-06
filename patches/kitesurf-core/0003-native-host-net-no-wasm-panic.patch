@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Snowkite Sync <sync@snowkite.local>
+Date: Sun, 6 Dec 2026 18:45:15 +0000
+Subject: [PATCH 3/3] native-host-net-no-wasm-panic
+
+---
+ src/resources/net.rs | 48 +++++++++++++++++++++++++++-----------------
+ 1 file changed, 30 insertions(+), 18 deletions(-)
+
+diff --git a/src/resources/net.rs b/src/resources/net.rs
+index 9292f0a..cf54cc6 100644
+--- a/src/resources/net.rs
++++ b/src/resources/net.rs
+@@ -9,12 +9,14 @@ use std::sync::Mutex;
+ use blitz_dom::net::kitesurf_set_pending_image;
+ use blitz_traits::net::{http, Bytes, NetHandler, NetProvider, Request};
+ 
++#[cfg(target_arch = "wasm32")]
+ use wasm_bindgen::prelude::*;
+ 
+ use crate::resources::fonts::strip_fetched_font_for_session;
+ 
+ const MAX_RESOURCE_EXTENSION_BYTES: usize = 8;
+ 
++#[cfg(target_arch = "wasm32")]
+ #[wasm_bindgen]
+ extern "C" {
+     /// Request IDs and resource labels are consumed by PageScript's fetch bridge.
+@@ -31,6 +33,7 @@ pub(crate) struct PendingRequest {
+ }
+ 
+ pub struct KitesurfNetProvider {
++    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+     next_id: Mutex<u32>,
+     pending: Mutex<std::collections::HashMap<u32, PendingRequest>>,
+ }
+@@ -77,27 +80,35 @@ impl NetProvider for KitesurfNetProvider {
+             return;
+         }
+ 
+-        let id = {
+-            let mut next = self.next_id.lock().expect("net_provider next_id");
+-            let id = *next;
+-            *next = next.wrapping_add(1).max(1);
+-            id
+-        };
+-        let kind = infer_resource_kind(&request);
++        #[cfg(not(target_arch = "wasm32"))]
+         {
+-            let mut pending = self.pending.lock().expect("net_provider pending");
+-            pending.insert(
+-                id,
+-                PendingRequest {
+-                    handler,
+-                    url: url.clone(),
+-                    kind,
+-                },
+-            );
++            settle_unfetchable(handler, url, infer_resource_kind(&request));
+         }
+ 
+-        let cors_mode = cors_mode_from_content_type(&request);
+-        js_fetch_resource(id, &url, kind, cors_mode);
++        #[cfg(target_arch = "wasm32")]
++        {
++            let id = {
++                let mut next = self.next_id.lock().expect("net_provider next_id");
++                let id = *next;
++                *next = next.wrapping_add(1).max(1);
++                id
++            };
++            let kind = infer_resource_kind(&request);
++            {
++                let mut pending = self.pending.lock().expect("net_provider pending");
++                pending.insert(
++                    id,
++                    PendingRequest {
++                        handler,
++                        url: url.clone(),
++                        kind,
++                    },
++                );
++            }
++
++            let cors_mode = cors_mode_from_content_type(&request);
++            js_fetch_resource(id, &url, kind, cors_mode);
++        }
+     }
+ }
+ 
+@@ -134,6 +145,7 @@ fn mime_essence(content_type: &str) -> &str {
+     }
+ }
+ 
++#[cfg(target_arch = "wasm32")]
+ fn cors_mode_from_content_type(request: &Request) -> &'static str {
+     let Some(ct) = request.content_type.as_deref() else {
+         return "";

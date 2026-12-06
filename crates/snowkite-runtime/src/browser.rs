@@ -427,4 +427,33 @@ mod tests {
         );
         assert!(recorded.iter().all(|(u, _)| !u.ends_with("mod.js")));
     }
+
+    #[tokio::test]
+    async fn browser_load_html_with_external_stylesheet_and_image_does_not_panic() {
+        let transport = SyncMockTransport(|req: HttpRequest| {
+            panic!("unexpected network fetch during load_html: {}", req.url);
+        });
+        let mut browser = Browser::new(MemoryStateProvider::new(), transport);
+        let mut page = browser
+            .load_html(
+                "https://example.test/page",
+                r#"<!doctype html>
+                <html>
+                  <head>
+                    <link rel="stylesheet" href="https://example.test/style.css">
+                  </head>
+                  <body>
+                    <img src="https://example.test/pic.png" alt="pic">
+                    <p id="msg">hello</p>
+                  </body>
+                </html>"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            page.eval_to_string("document.getElementById('msg').textContent")
+                .unwrap(),
+            "hello"
+        );
+    }
 }
