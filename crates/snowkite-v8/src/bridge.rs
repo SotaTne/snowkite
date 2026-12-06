@@ -65,6 +65,7 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "outerHtml", cb_outer_html);
     bind_fn(scope, core_obj, "innerHTML", cb_inner_html);
     bind_fn(scope, core_obj, "innerHtml", cb_inner_html);
+    bind_fn(scope, core_obj, "applyOps", cb_apply_ops);
 
     // Shadow DOM & detached roots
     bind_fn(scope, core_obj, "attachShadow", cb_attach_shadow);
@@ -801,6 +802,24 @@ fn cb_pump_resource_messages(
     dom.pump_resource_messages();
 }
 
+fn cb_apply_ops(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let json = arg_string(scope, &args, 0);
+    match dom.apply_ops(&json) {
+        Ok(applied) => rv.set_uint32(applied),
+        Err(_) => {
+            if let Some(msg) = v8::String::new(scope, "applyOps failed") {
+                let err = v8::Exception::type_error(scope, msg);
+                scope.throw_exception(err);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{DomHandle, JsRuntime};
@@ -869,5 +888,26 @@ mod tests {
             .unwrap();
 
         assert_eq!(inner, r#"<p id="child">updated</p>|<div id="box"></div>"#);
+    }
+
+    #[test]
+    fn bridge_apply_ops_supports_set_inner_html() {
+        let dom = DomHandle::new(
+            r#"<html><body><div id="host">old</div></body></html>"#,
+            "https://example.com/",
+        );
+        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                const host = document.getElementById("host");
+                host.innerHTML = "<span class='tag'>new</span>";
+                host.innerHTML;
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(out, r#"<span class="tag">new</span>"#);
     }
 }
