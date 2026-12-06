@@ -3,6 +3,7 @@
 mod bridge;
 mod dom_shim;
 mod error;
+mod fetch;
 mod host_contract;
 mod isolate;
 mod snapshot;
@@ -11,6 +12,7 @@ mod timers;
 
 pub use dom_shim::{DomShimOptions, JsStorageOp};
 pub use error::EvalError;
+pub use fetch::{FetchRequest, FetchResponse};
 pub use isolate::{init_v8, JsRuntime};
 pub use kitesurf_core::{DocScanner, DomHandle};
 pub use snapshot::{create_js_snapshot, DOM_SHIM_SNAPSHOT};

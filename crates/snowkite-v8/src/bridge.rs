@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
+use crate::fetch::FetchQueueHandle;
 use crate::timers::TimerQueueHandle;
 
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
@@ -79,7 +80,7 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "assignedNodesOf", cb_assigned_nodes_of);
     bind_fn(scope, core_obj, "detachedRoots", cb_detached_roots);
 
-    // Layout, resource, & timer hooks
+    // Layout, resource, timer, & fetch hooks
     bind_fn(scope, core_obj, "layoutMode", cb_layout_mode);
     bind_fn(scope, core_obj, "viewportSize", cb_viewport_size);
     bind_fn(
@@ -90,6 +91,7 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     );
     bind_fn(scope, core_obj, "scheduleTimer", cb_schedule_timer);
     bind_fn(scope, core_obj, "clearTimer", cb_clear_timer);
+    bind_fn(scope, core_obj, "enqueueFetch", cb_enqueue_fetch);
 
     core_obj
 }
@@ -153,6 +155,78 @@ fn cb_clear_timer(
     if let Some(id) = args.get(0).uint32_value(scope) {
         timers.borrow_mut().clear(id);
     }
+}
+
+fn cb_enqueue_fetch(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let fetches = Rc::clone(
+        scope
+            .get_slot::<FetchQueueHandle>()
+            .expect("missing FetchQueueHandle isolate slot"),
+    );
+    let url = arg_string(scope, &args, 0);
+    let method = arg_string(scope, &args, 1);
+    let headers = arg_string_pairs(scope, &args, 2);
+    let body = arg_opt_bytes(scope, &args, 3);
+    let id = fetches.borrow_mut().enqueue(url, method, headers, body);
+    rv.set(v8::Integer::new_from_unsigned(scope, id).into());
+}
+
+fn arg_string_pairs(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: &v8::FunctionCallbackArguments<'_>,
+    idx: i32,
+) -> Vec<(String, String)> {
+    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.get(idx)) else {
+        return Vec::new();
+    };
+    let len = arr.length();
+    let mut out = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let Some(entry) = arr.get_index(scope, i) else {
+            continue;
+        };
+        let Ok(pair) = v8::Local::<v8::Array>::try_from(entry) else {
+            continue;
+        };
+        if pair.length() < 2 {
+            continue;
+        }
+        let k = pair
+            .get_index(scope, 0)
+            .and_then(|v| v.to_string(scope))
+            .map(|s| s.to_rust_string_lossy(scope))
+            .unwrap_or_default();
+        let v = pair
+            .get_index(scope, 1)
+            .and_then(|v| v.to_string(scope))
+            .map(|s| s.to_rust_string_lossy(scope))
+            .unwrap_or_default();
+        out.push((k, v));
+    }
+    out
+}
+
+fn arg_opt_bytes(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: &v8::FunctionCallbackArguments<'_>,
+    idx: i32,
+) -> Option<Vec<u8>> {
+    let val = args.get(idx);
+    if val.is_null_or_undefined() {
+        return None;
+    }
+    if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(val) {
+        let mut buf = vec![0u8; view.byte_length()];
+        let copied = view.copy_contents(&mut buf);
+        buf.truncate(copied);
+        return Some(buf);
+    }
+    val.to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope).into_bytes())
 }
 
 fn arg_string(

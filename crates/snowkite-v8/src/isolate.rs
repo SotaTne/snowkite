@@ -9,6 +9,7 @@ use kitesurf_core::DomHandle;
 
 use crate::bridge;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
+use crate::fetch::{FetchQueue, FetchQueueHandle, FetchResponse};
 use crate::host_contract::RuntimeHook;
 use crate::snapshot::DOM_SHIM_SNAPSHOT;
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
@@ -58,6 +59,7 @@ pub struct JsRuntime {
     dom: Rc<DomHandle>,
     unhandled_rejections: UnhandledRejections,
     timers: TimerQueueHandle,
+    fetches: FetchQueueHandle,
 }
 
 impl JsRuntime {
@@ -93,6 +95,7 @@ impl JsRuntime {
         let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
         let timers = Rc::new(RefCell::new(TimerQueue::default()));
+        let fetches = Rc::new(RefCell::new(FetchQueue::default()));
 
         let mut isolate = v8::Isolate::new(params);
         isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
@@ -100,12 +103,14 @@ impl JsRuntime {
         isolate.set_slot(Rc::clone(&dom));
         isolate.set_slot(unhandled_rejections.clone());
         isolate.set_slot(Rc::clone(&timers));
+        isolate.set_slot(Rc::clone(&fetches));
 
         Self {
             v8: V8Context::new(isolate, snapshot_guard),
             dom,
             unhandled_rejections,
             timers,
+            fetches,
         }
     }
 
@@ -258,6 +263,75 @@ impl JsRuntime {
         })
     }
 
+    pub(crate) fn call_hook_resolve_fetch(
+        &mut self,
+        id: u32,
+        response: FetchResponse,
+    ) -> Result<(), EvalError> {
+        let Some(hooks) = self.v8.hooks.clone() else {
+            return Ok(());
+        };
+        self.with_scope(|tc| {
+            let v8_id = v8::Integer::new_from_unsigned(tc, id);
+            let v8_status = v8::Integer::new_from_unsigned(tc, u32::from(response.status));
+            let v8_status_text = v8::String::new(tc, &response.status_text)
+                .ok_or_else(|| EvalError::message("failed to allocate V8 statusText"))?;
+            let v8_url = v8::String::new(tc, &response.url)
+                .ok_or_else(|| EvalError::message("failed to allocate V8 response url"))?;
+
+            let v8_headers = v8::Array::new(tc, response.headers.len() as i32);
+            for (idx, (k, v)) in response.headers.iter().enumerate() {
+                let pair = v8::Array::new(tc, 2);
+                let v8_k = v8::String::new(tc, k)
+                    .ok_or_else(|| EvalError::message("failed to allocate V8 header key"))?;
+                let v8_v = v8::String::new(tc, v)
+                    .ok_or_else(|| EvalError::message("failed to allocate V8 header value"))?;
+                pair.set_index(tc, 0, v8_k.into());
+                pair.set_index(tc, 1, v8_v.into());
+                v8_headers.set_index(tc, idx as u32, pair.into());
+            }
+
+            let body_len = response.body.len();
+            let store = v8::ArrayBuffer::new_backing_store_from_vec(response.body).make_shared();
+            let ab = v8::ArrayBuffer::with_backing_store(tc, &store);
+            let v8_body = v8::Uint8Array::new(tc, ab, 0, body_len)
+                .ok_or_else(|| EvalError::message("failed to allocate V8 response body"))?;
+
+            invoke_hook(
+                tc,
+                &hooks,
+                RuntimeHook::ResolveFetch,
+                &[
+                    v8_id.into(),
+                    v8_status.into(),
+                    v8_status_text.into(),
+                    v8_url.into(),
+                    v8_headers.into(),
+                    v8_body.into(),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn call_hook_reject_fetch(&mut self, id: u32, error: &str) -> Result<(), EvalError> {
+        let Some(hooks) = self.v8.hooks.clone() else {
+            return Ok(());
+        };
+        self.with_scope(|tc| {
+            let v8_id = v8::Integer::new_from_unsigned(tc, id);
+            let v8_err = v8::String::new(tc, error)
+                .ok_or_else(|| EvalError::message("failed to allocate V8 fetch error"))?;
+            invoke_hook(
+                tc,
+                &hooks,
+                RuntimeHook::RejectFetch,
+                &[v8_id.into(), v8_err.into()],
+            )?;
+            Ok(())
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn runtime_hook_entries(&mut self) -> Vec<(String, bool)> {
         let Some(hooks) = self.v8.hooks.clone() else {
@@ -286,6 +360,10 @@ impl JsRuntime {
 
     pub(crate) fn timers(&self) -> &TimerQueueHandle {
         &self.timers
+    }
+
+    pub(crate) fn fetches(&self) -> &FetchQueueHandle {
+        &self.fetches
     }
 
     /// Borrow the underlying `kitesurf_core::DomHandle`.

@@ -11,6 +11,12 @@ export interface BootstrapOpts {
 export interface HostCore {
   scheduleTimer: (delayMs: number, repeat: boolean) => number;
   clearTimer: (id: number) => void;
+  enqueueFetch: (
+    url: string,
+    method: string,
+    headers: ReadonlyArray<readonly [string, string]>,
+    body: string | Uint8Array | null,
+  ) => number;
   [key: string]: unknown;
 }
 
