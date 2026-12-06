@@ -4,5 +4,6 @@
 /.xtask-cache
 node_modules/
 /js/dom-shim-bundle/dist
+tests/.cache
 *.swp
 .DS_Store

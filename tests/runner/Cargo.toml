@@ -1,0 +1,21 @@
+[package]
+name = "snowkite-test-runner"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "External web test suite runner (Playwright, WPT, etc.) for Snowkite."
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = "0.10"
+snowkite-cdp = { path = "../../crates/snowkite-cdp", features = ["server"] }
+snowkite-io-std = { path = "../../crates/snowkite-io-std" }
+snowkite-runtime = { path = "../../crates/snowkite-runtime" }
+snowkite-state-std = { path = "../../crates/snowkite-state-std" }
+tokio = { version = "1", features = ["macros", "process", "rt", "sync"] }
+
+[lints]
+workspace = true
