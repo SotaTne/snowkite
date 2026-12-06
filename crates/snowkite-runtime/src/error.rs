@@ -53,8 +53,8 @@ impl From<url::ParseError> for RuntimeError {
     }
 }
 
-impl From<reqwest::Error> for RuntimeError {
-    fn from(err: reqwest::Error) -> Self {
+impl From<snowkite_io::HttpError> for RuntimeError {
+    fn from(err: snowkite_io::HttpError) -> Self {
         Self::Http(err.to_string())
     }
 }
