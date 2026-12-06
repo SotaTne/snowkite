@@ -44,7 +44,7 @@ mod tests {
     async fn tokio_clock_advances_across_sleep() {
         let clock = TokioClock::new();
         let before = clock.now_ms();
-        clock.sleep(Duration::from_millis(5)).await;
-        assert!(clock.now_ms() >= before);
+        clock.sleep(Duration::from_millis(10)).await;
+        assert!(clock.now_ms() > before);
     }
 }

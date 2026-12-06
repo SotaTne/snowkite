@@ -3348,6 +3348,7 @@ dependencies = [
 name = "snowkite-io"
 version = "0.1.0"
 dependencies = [
+ "http",
  "url",
 ]
 

@@ -104,8 +104,7 @@ impl HttpTransport for ReqwestTransport {
                 .to_vec();
 
             Ok(HttpResponse {
-                status: status.as_u16(),
-                status_text: status.canonical_reason().unwrap_or("").to_string(),
+                status,
                 headers,
                 set_cookies,
                 location,

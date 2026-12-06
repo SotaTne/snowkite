@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use futures_util::future::{select, Either};
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use snowkite_io::{Clock, HttpError, HttpRequest, HttpResponse, HttpTransport};
+use snowkite_io::{Clock, HttpError, HttpRequest, HttpResponse, HttpTransport, StatusCode};
 use snowkite_state::StateProvider;
 use snowkite_v8::{FetchRequest, FetchResponse};
 use url::Url;
@@ -46,6 +46,82 @@ pub struct EventLoopReport {
     pub fetches_settled: usize,
     /// `true` when no pending timers or in-flight `fetch()` requests remain.
     pub idle: bool,
+}
+
+struct LoopCounters {
+    timers_fired: usize,
+    fetches_settled: usize,
+    max_turns: usize,
+}
+
+impl LoopCounters {
+    fn new(max_turns: usize) -> Self {
+        Self {
+            timers_fired: 0,
+            fetches_settled: 0,
+            max_turns,
+        }
+    }
+
+    fn total_turns(&self) -> usize {
+        self.timers_fired + self.fetches_settled
+    }
+
+    fn remaining_turns(&self) -> usize {
+        self.max_turns.saturating_sub(self.total_turns())
+    }
+
+    fn exhausted(&self) -> bool {
+        self.total_turns() >= self.max_turns
+    }
+
+    fn into_report(self, idle: bool) -> EventLoopReport {
+        EventLoopReport {
+            timers_fired: self.timers_fired,
+            fetches_settled: self.fetches_settled,
+            idle,
+        }
+    }
+
+    fn advance_timers_and_sync<S: StateProvider>(
+        &mut self,
+        state: &mut S,
+        page: &mut Page,
+        duration: Duration,
+    ) -> RuntimeResult<()> {
+        let fired = page.advance_timers_with_limit(duration, self.remaining_turns())?;
+        self.timers_fired += fired;
+        if fired > 0 {
+            page.sync_state(state)?;
+        }
+        Ok(())
+    }
+
+    fn reject_fetch_and_sync<S: StateProvider>(
+        &mut self,
+        state: &mut S,
+        page: &mut Page,
+        id: u32,
+        message: &str,
+    ) -> RuntimeResult<()> {
+        page.runtime_mut().reject_fetch(id, message)?;
+        page.sync_state(state)?;
+        self.fetches_settled += 1;
+        Ok(())
+    }
+
+    fn resolve_fetch_and_sync<S: StateProvider>(
+        &mut self,
+        state: &mut S,
+        page: &mut Page,
+        id: u32,
+        response: FetchResponse,
+    ) -> RuntimeResult<()> {
+        page.runtime_mut().resolve_fetch(id, response)?;
+        page.sync_state(state)?;
+        self.fetches_settled += 1;
+        Ok(())
+    }
 }
 
 struct InFlightState {
@@ -97,9 +173,7 @@ where
     C: Clock,
 {
     let mut in_flight: FuturesUnordered<HopFuture<'_>> = FuturesUnordered::new();
-    let mut timers_fired = 0usize;
-    let mut fetches_settled = 0usize;
-    let mut total_turns = 0usize;
+    let mut counters = LoopCounters::new(options.max_turns);
     let deadline_ms = options.timeout.map(|d| {
         let dur_ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
         clock.now_ms().saturating_add(dur_ms)
@@ -107,48 +181,20 @@ where
 
     loop {
         // 1. Drain any newly queued JS `fetch()` requests and launch their first hop.
-        drain_and_launch_fetches(
-            state,
-            transport,
-            page,
-            &mut in_flight,
-            &mut fetches_settled,
-            &mut total_turns,
-        )?;
+        drain_and_launch_fetches(state, transport, page, &mut in_flight, &mut counters)?;
 
-        if total_turns >= options.max_turns {
-            return Ok(EventLoopReport {
-                timers_fired,
-                fetches_settled,
-                idle: false,
-            });
-        }
-        if let Some(dl) = deadline_ms {
-            if clock.now_ms() >= dl {
-                return Ok(EventLoopReport {
-                    timers_fired,
-                    fetches_settled,
-                    idle: false,
-                });
-            }
+        if counters.exhausted() || deadline_ms.is_some_and(|dl| clock.now_ms() >= dl) {
+            return Ok(counters.into_report(false));
         }
 
         let next_delay = page.next_timer_delay();
         if in_flight.is_empty() && next_delay.is_none() {
-            return Ok(EventLoopReport {
-                timers_fired,
-                fetches_settled,
-                idle: true,
-            });
+            return Ok(counters.into_report(true));
         }
 
         // 2. Fire immediately-due timers without going through a zero-duration sleep.
         if next_delay == Some(Duration::ZERO) {
-            let remaining = options.max_turns.saturating_sub(total_turns);
-            let fired = page.advance_timers_with_limit(Duration::ZERO, remaining)?;
-            timers_fired += fired;
-            total_turns += fired;
-            page.sync_state(state)?;
+            counters.advance_timers_and_sync(state, page, Duration::ZERO)?;
             continue;
         }
 
@@ -174,25 +220,16 @@ where
                         page,
                         outcome,
                         &mut in_flight,
-                        &mut fetches_settled,
-                        &mut total_turns,
+                        &mut counters,
                     )?;
                 }
             }
             (false, Some(dur)) => {
                 clock.sleep(dur).await;
                 if sleep_is_deadline {
-                    return Ok(EventLoopReport {
-                        timers_fired,
-                        fetches_settled,
-                        idle: false,
-                    });
+                    return Ok(counters.into_report(false));
                 }
-                let remaining = options.max_turns.saturating_sub(total_turns);
-                let fired = page.advance_timers_with_limit(dur, remaining)?;
-                timers_fired += fired;
-                total_turns += fired;
-                page.sync_state(state)?;
+                counters.advance_timers_and_sync(state, page, dur)?;
             }
             (true, Some(dur)) => {
                 let sleep_fut = pin!(clock.sleep(dur));
@@ -204,41 +241,27 @@ where
                             page,
                             outcome,
                             &mut in_flight,
-                            &mut fetches_settled,
-                            &mut total_turns,
+                            &mut counters,
                         )?;
 
                         let elapsed_ms = clock.now_ms().saturating_sub(wait_started_ms);
                         if elapsed_ms > 0
                             && page.next_timer_delay().is_some()
-                            && total_turns < options.max_turns
+                            && !counters.exhausted()
                         {
-                            let remaining = options.max_turns.saturating_sub(total_turns);
-                            let fired = page.advance_timers_with_limit(
+                            counters.advance_timers_and_sync(
+                                state,
+                                page,
                                 Duration::from_millis(elapsed_ms),
-                                remaining,
                             )?;
-                            timers_fired += fired;
-                            total_turns += fired;
-                            if fired > 0 {
-                                page.sync_state(state)?;
-                            }
                         }
                     }
                     Either::Left((None, _)) => {}
                     Either::Right(((), _)) => {
                         if sleep_is_deadline {
-                            return Ok(EventLoopReport {
-                                timers_fired,
-                                fetches_settled,
-                                idle: false,
-                            });
+                            return Ok(counters.into_report(false));
                         }
-                        let remaining = options.max_turns.saturating_sub(total_turns);
-                        let fired = page.advance_timers_with_limit(dur, remaining)?;
-                        timers_fired += fired;
-                        total_turns += fired;
-                        page.sync_state(state)?;
+                        counters.advance_timers_and_sync(state, page, dur)?;
                     }
                 }
             }
@@ -247,13 +270,40 @@ where
     }
 }
 
+fn push_hop<'a, S, T>(
+    state: &S,
+    transport: &'a T,
+    flight: InFlightState,
+    in_flight: &mut FuturesUnordered<HopFuture<'a>>,
+) -> RuntimeResult<()>
+where
+    S: StateProvider,
+    T: HttpTransport,
+{
+    let cookie_header = cookie_header_for_url(state.cookies(), &flight.url)?;
+    let hop_req = HttpRequest {
+        url: flight.url.clone(),
+        method: flight.method.clone(),
+        headers: flight.headers.clone(),
+        body: flight.body.clone(),
+        cookie_header,
+    };
+    let fut = transport.send(hop_req);
+    in_flight.push(Box::pin(async move {
+        HopOutcome {
+            state: flight,
+            result: fut.await,
+        }
+    }));
+    Ok(())
+}
+
 fn drain_and_launch_fetches<'a, S, T>(
     state: &mut S,
     transport: &'a T,
     page: &mut Page,
     in_flight: &mut FuturesUnordered<HopFuture<'a>>,
-    fetches_settled: &mut usize,
-    total_turns: &mut usize,
+    counters: &mut LoopCounters,
 ) -> RuntimeResult<()>
 where
     S: StateProvider,
@@ -268,22 +318,15 @@ where
     let requests: Vec<FetchRequest> = page.runtime_mut().drain_fetch_requests();
     for req in requests {
         let Ok(url) = Url::parse(&req.url) else {
-            page.runtime_mut()
-                .reject_fetch(req.id, &format!("invalid fetch URL: {}", req.url))?;
-            *fetches_settled += 1;
-            *total_turns += 1;
+            counters.reject_fetch_and_sync(
+                state,
+                page,
+                req.id,
+                &format!("invalid fetch URL: {}", req.url),
+            )?;
             continue;
         };
-
-        let cookie_header = cookie_header_for_url(state.cookies(), &url)?;
-        let hop_req = HttpRequest {
-            url: url.clone(),
-            method: req.method.clone(),
-            headers: req.headers.clone(),
-            body: req.body.clone(),
-            cookie_header,
-        };
-        let flight_state = InFlightState {
+        let flight = InFlightState {
             id: req.id,
             url,
             method: req.method,
@@ -291,13 +334,7 @@ where
             body: req.body,
             hops: 0,
         };
-        let fut = transport.send(hop_req);
-        in_flight.push(Box::pin(async move {
-            HopOutcome {
-                state: flight_state,
-                result: fut.await,
-            }
-        }));
+        push_hop(state, transport, flight, in_flight)?;
     }
     Ok(())
 }
@@ -308,8 +345,7 @@ fn handle_hop_outcome<'a, S, T>(
     page: &mut Page,
     outcome: HopOutcome,
     in_flight: &mut FuturesUnordered<HopFuture<'a>>,
-    fetches_settled: &mut usize,
-    total_turns: &mut usize,
+    counters: &mut LoopCounters,
 ) -> RuntimeResult<()>
 where
     S: StateProvider,
@@ -319,11 +355,7 @@ where
     let resp = match outcome.result {
         Ok(resp) => resp,
         Err(err) => {
-            page.runtime_mut().reject_fetch(flight.id, err.message())?;
-            page.sync_state(state)?;
-            *fetches_settled += 1;
-            *total_turns += 1;
-            return Ok(());
+            return counters.reject_fetch_and_sync(state, page, flight.id, err.message());
         }
     };
 
@@ -339,29 +371,33 @@ where
     if resp.is_redirect() {
         if let Some(loc) = resp.location.as_deref() {
             if flight.hops >= MAX_REDIRECT_HOPS {
-                page.runtime_mut()
-                    .reject_fetch(flight.id, "too many redirects")?;
-                page.sync_state(state)?;
-                *fetches_settled += 1;
-                *total_turns += 1;
-                return Ok(());
+                return counters.reject_fetch_and_sync(
+                    state,
+                    page,
+                    flight.id,
+                    "too many redirects",
+                );
             }
 
             let next_url = match flight.url.join(loc) {
                 Ok(u) => u,
                 Err(err) => {
-                    page.runtime_mut()
-                        .reject_fetch(flight.id, &format!("invalid redirect location: {err}"))?;
-                    page.sync_state(state)?;
-                    *fetches_settled += 1;
-                    *total_turns += 1;
-                    return Ok(());
+                    return counters.reject_fetch_and_sync(
+                        state,
+                        page,
+                        flight.id,
+                        &format!("invalid redirect location: {err}"),
+                    );
                 }
             };
 
-            let rewrite_to_get =
-                (resp.status == 303 && flight.method != "GET" && flight.method != "HEAD")
-                    || (matches!(resp.status, 301 | 302) && flight.method == "POST");
+            let rewrite_to_get = (resp.status == StatusCode::SEE_OTHER
+                && flight.method != "GET"
+                && flight.method != "HEAD")
+                || (matches!(
+                    resp.status,
+                    StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND
+                ) && flight.method == "POST");
 
             if rewrite_to_get {
                 flight.method = "GET".into();
@@ -380,39 +416,18 @@ where
 
             flight.url = next_url;
             flight.hops += 1;
-
-            let cookie_header = cookie_header_for_url(state.cookies(), &flight.url)?;
-            let hop_req = HttpRequest {
-                url: flight.url.clone(),
-                method: flight.method.clone(),
-                headers: flight.headers.clone(),
-                body: flight.body.clone(),
-                cookie_header,
-            };
-            let fut = transport.send(hop_req);
-            in_flight.push(Box::pin(async move {
-                HopOutcome {
-                    state: flight,
-                    result: fut.await,
-                }
-            }));
-            return Ok(());
+            return push_hop(state, transport, flight, in_flight);
         }
     }
 
     let fetch_response = FetchResponse {
-        status: resp.status,
-        status_text: resp.status_text,
+        status: resp.status.as_u16(),
+        status_text: resp.status.canonical_reason().unwrap_or("").to_string(),
         url: flight.url.to_string(),
         headers: resp.headers,
         body: resp.body,
     };
-    page.runtime_mut()
-        .resolve_fetch(flight.id, fetch_response)?;
-    page.sync_state(state)?;
-    *fetches_settled += 1;
-    *total_turns += 1;
-    Ok(())
+    counters.resolve_fetch_and_sync(state, page, flight.id, fetch_response)
 }
 
 #[cfg(test)]
@@ -471,8 +486,7 @@ mod tests {
                 "/slow" => {
                     tokio::time::sleep(Duration::from_millis(25)).await;
                     Ok(HttpResponse {
-                        status: 200,
-                        status_text: "OK".into(),
+                        status: StatusCode::OK,
                         headers: vec![("content-type".into(), "text/plain".into())],
                         set_cookies: vec![],
                         location: None,
@@ -482,8 +496,7 @@ mod tests {
                 "/fast" => {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                     Ok(HttpResponse {
-                        status: 200,
-                        status_text: "OK".into(),
+                        status: StatusCode::OK,
                         headers: vec![("content-type".into(), "text/plain".into())],
                         set_cookies: vec![],
                         location: None,
@@ -491,8 +504,7 @@ mod tests {
                     })
                 }
                 "/chained" => Ok(HttpResponse {
-                    status: 200,
-                    status_text: "OK".into(),
+                    status: StatusCode::OK,
                     headers: vec![],
                     set_cookies: vec![],
                     location: None,
@@ -567,8 +579,7 @@ mod tests {
                 });
                 match req.url.path() {
                     "/login" => Ok(HttpResponse {
-                        status: 302,
-                        status_text: "Found".into(),
+                        status: StatusCode::FOUND,
                         headers: vec![],
                         set_cookies: vec![
                             "sid=secret; Path=/; HttpOnly".into(),
@@ -578,8 +589,7 @@ mod tests {
                         body: vec![],
                     }),
                     "/dashboard" => Ok(HttpResponse {
-                        status: 200,
-                        status_text: "OK".into(),
+                        status: StatusCode::OK,
                         headers: vec![("content-type".into(), "text/plain".into())],
                         set_cookies: vec![],
                         location: None,

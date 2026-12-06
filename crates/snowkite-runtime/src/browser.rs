@@ -1,7 +1,7 @@
 //! High-level [`Browser`] driving HTTP navigation, cookie state, and [`Page`] creation
 //! over pluggable [`StateProvider`] and [`HttpTransport`] implementations.
 
-use snowkite_io::{HttpRequest, HttpTransport};
+use snowkite_io::{HttpRequest, HttpTransport, StatusCode};
 use snowkite_state::{CookieStore, StateProvider};
 use url::Url;
 
@@ -16,7 +16,7 @@ pub const MAX_REDIRECT_HOPS: usize = 20;
 /// Final outcome of [`walk_redirects`].
 pub(crate) struct WalkResult {
     pub final_url: Url,
-    pub status: u16,
+    pub status: StatusCode,
     pub body: String,
     #[allow(dead_code)]
     pub hops: usize,
@@ -24,7 +24,7 @@ pub(crate) struct WalkResult {
 
 impl WalkResult {
     pub(crate) fn is_success(&self) -> bool {
-        (200..300).contains(&self.status)
+        self.status.is_success()
     }
 }
 
@@ -157,14 +157,13 @@ mod tests {
     }
 
     fn text_response(
-        status: u16,
+        status: StatusCode,
         location: Option<&str>,
         set_cookies: Vec<&str>,
         body: &str,
     ) -> HttpResponse {
         HttpResponse {
             status,
-            status_text: String::new(),
             headers: Vec::new(),
             set_cookies: set_cookies.into_iter().map(str::to_owned).collect(),
             location: location.map(str::to_owned),
@@ -184,7 +183,7 @@ mod tests {
                 .push((req.url.to_string(), req.cookie_header.clone()));
             if req.url.path() == "/login" {
                 Ok(text_response(
-                    302,
+                    StatusCode::FOUND,
                     Some("/dashboard"),
                     vec!["sid=secret123; Path=/; HttpOnly", "theme=dark; Path=/"],
                     "",
@@ -205,7 +204,7 @@ mod tests {
                     ),
                     seen_cookie = seen_cookie
                 );
-                Ok(text_response(200, None, vec![], &html))
+                Ok(text_response(StatusCode::OK, None, vec![], &html))
             }
         });
 
@@ -244,7 +243,8 @@ mod tests {
     #[tokio::test]
     async fn walk_redirects_enforces_max_redirect_hops() {
         let mut state = MemoryStateProvider::new();
-        let transport = SyncMockTransport(|_| Ok(text_response(302, Some("/loop"), vec![], "")));
+        let transport =
+            SyncMockTransport(|_| Ok(text_response(StatusCode::FOUND, Some("/loop"), vec![], "")));
         let err = walk_redirects(
             Url::parse("https://a.test/loop").unwrap(),
             state.cookies_mut(),
@@ -271,7 +271,7 @@ mod tests {
         let transport = SyncMockTransport(move |req: HttpRequest| {
             if req.url.path() == "/start" {
                 Ok(text_response(
-                    200,
+                    StatusCode::OK,
                     None,
                     vec!["sid=server; Path=/; HttpOnly"],
                     concat!(
@@ -286,7 +286,7 @@ mod tests {
             } else {
                 *received_clone.lock().unwrap() = req.cookie_header;
                 Ok(text_response(
-                    200,
+                    StatusCode::OK,
                     None,
                     vec![],
                     "<!doctype html><html><body>next</body></html>",
@@ -327,7 +327,7 @@ mod tests {
             }
             let resp = match req.url.as_str() {
                 "https://a.test/app/index.html" => text_response(
-                    200,
+                    StatusCode::OK,
                     None,
                     vec!["session=ok; Path=/"],
                     concat!(
@@ -345,29 +345,35 @@ mod tests {
                     ),
                 ),
                 "https://a.test/static/old-lib.js" => text_response(
-                    302,
+                    StatusCode::FOUND,
                     Some("/static/lib.js"),
                     vec!["from_script=1; Path=/"],
                     "",
                 ),
                 "https://a.test/static/lib.js" => text_response(
-                    200,
+                    StatusCode::OK,
                     None,
                     vec![],
                     "globalThis.log.push('ext-lib:' + document.cookie);",
                 ),
                 "https://a.test/static/missing.js" => text_response(
-                    404,
+                    StatusCode::NOT_FOUND,
                     None,
                     vec![],
                     "throw new Error('404 body must not execute');",
                 ),
-                "https://a.test/static/defer-1.js" => {
-                    text_response(200, None, vec![], "globalThis.log.push('defer-1');")
-                }
-                "https://a.test/static/defer-2.js" => {
-                    text_response(200, None, vec![], "globalThis.log.push('defer-2');")
-                }
+                "https://a.test/static/defer-1.js" => text_response(
+                    StatusCode::OK,
+                    None,
+                    vec![],
+                    "globalThis.log.push('defer-1');",
+                ),
+                "https://a.test/static/defer-2.js" => text_response(
+                    StatusCode::OK,
+                    None,
+                    vec![],
+                    "globalThis.log.push('defer-2');",
+                ),
                 other => panic!("unexpected URL fetched: {other}"),
             };
             Ok(resp)

@@ -6,6 +6,7 @@ license = "Apache-2.0"
 description = "Runtime-agnostic I/O traits (HTTP transport, clock) for Snowkite."
 
 [dependencies]
+http = "1"
 url = "2"
 
 [lints]

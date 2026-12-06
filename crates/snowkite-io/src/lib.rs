@@ -10,4 +10,4 @@ mod clock;
 mod http;
 
 pub use clock::Clock;
-pub use http::{HttpError, HttpRequest, HttpResponse, HttpTransport};
+pub use http::{HttpError, HttpRequest, HttpResponse, HttpTransport, StatusCode};
