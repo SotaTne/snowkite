@@ -1,4 +1,13 @@
-import { installTimers, type HostTimerCore, type InvokeTimerHook } from "./timers.ts";
+// Declarative per-isolate bootstrap wiring: connects Kitesurf's `dom-shim` and
+// Snowkite's Web API extensions to the private Rust `core` / `hooks` channel.
+
+import {
+  defineGlobals,
+  type BootstrapContext,
+  type BootstrapOpts,
+  type HostCore,
+} from "./globals.ts";
+import { installTimers, type InvokeTimerHook } from "./timers.ts";
 import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
 
 const BOOTSTRAP_HOOK = "__snowkiteBootstrapDom";
@@ -15,13 +24,6 @@ const INTERNAL_BAG_KEYS = new Set([
   "applyDeclarativeShadowRoots",
 ]);
 
-export interface BootstrapOpts {
-  pageUrl: string;
-  initialCookieString?: string;
-  initialLocalStorage?: ReadonlyArray<readonly [string, string]>;
-  initialSessionStorage?: ReadonlyArray<readonly [string, string]>;
-}
-
 export interface DomShimBag {
   drainCookieWrites: () => string[];
   setCookieString: (s: string) => void;
@@ -37,43 +39,38 @@ export interface SnowkiteRuntimeHooks {
   invokeTimer: InvokeTimerHook;
 }
 
+function installDomShimGlobals(global: Record<string, unknown>, bag: DomShimBag): void {
+  const publicEntries: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(bag)) {
+    if (!INTERNAL_BAG_KEYS.has(key) && !key.startsWith("__ks_")) {
+      publicEntries[key] = value;
+    }
+  }
+  defineGlobals(global, publicEntries, {
+    enumerable: (key) => key === "document" || key === "window" || key === "self",
+    mirrorWindow: false,
+  });
+}
+
 export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
-  function bootstrapDom(core: never, opts: BootstrapOpts): SnowkiteRuntimeHooks {
-    const g = globalThis as Record<string, unknown>;
+  function bootstrapDom(core: HostCore, opts: BootstrapOpts): SnowkiteRuntimeHooks {
+    const global = globalThis as Record<string, unknown>;
     // One-shot hook: remove from `globalThis` immediately on entry.
     // The currently running `bootstrapDom` invocation continues uninterrupted,
     // while ensuring `buildDocument`, error paths, and page scripts never observe it.
-    delete g[BOOTSTRAP_HOOK];
+    delete global[BOOTSTRAP_HOOK];
 
-    const bag = buildDocument(core, opts);
-    for (const [key, value] of Object.entries(bag)) {
-      if (INTERNAL_BAG_KEYS.has(key) || key.startsWith("__ks_")) {
-        continue;
-      }
-      try {
-        Object.defineProperty(g, key, {
-          value,
-          configurable: true,
-          writable: true,
-          enumerable: key === "document" || key === "window" || key === "self",
-        });
-      } catch {
-        // Skip non-configurable built-in globals.
-      }
-    }
+    // 1. Install Kitesurf's `dom-shim` globals (`document`, `window`, DOM classes).
+    const bag = buildDocument(core as never, opts);
+    installDomShimGlobals(global, bag);
 
-    const drainStorageOps = installWebStorage(
-      g,
-      opts.initialLocalStorage,
-      opts.initialSessionStorage,
-    );
-    const invokeTimer = installTimers(g, core as unknown as HostTimerCore);
-
+    // 2. Compose Snowkite Web API extensions via the unified `BootstrapContext`.
+    const ctx: BootstrapContext = { global, core, opts };
     return {
       drainCookieWrites: bag.drainCookieWrites,
       setCookieString: bag.setCookieString,
-      drainStorageOps,
-      invokeTimer,
+      ...installWebStorage(ctx),
+      ...installTimers(ctx),
     };
   }
 

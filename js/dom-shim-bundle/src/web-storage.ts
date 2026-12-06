@@ -8,6 +8,7 @@ import type {
   LocalStorageOp,
   WebStorageParams,
 } from "@kitesurf/jsrpc-types/page-script";
+import { defineGlobals, type BootstrapContext } from "./globals.ts";
 
 type StorageAreaName = Extract<WebStorageParams, { op: "apply" }>["area"];
 export type StorageOpTuple = [StorageAreaName, LocalStorageOp["op"], string, string];
@@ -139,36 +140,24 @@ function createStorageObject(area: TrackedArea): Storage {
   return proxy;
 }
 
-export function installWebStorage(
-  g: Record<string, unknown>,
-  initialLocal: ReadonlyArray<readonly [string, string]> | undefined,
-  initialSession: ReadonlyArray<readonly [string, string]> | undefined,
-): () => StorageOpTuple[] {
+export function installWebStorage(ctx: BootstrapContext): {
+  drainStorageOps: () => StorageOpTuple[];
+} {
   const ops: StorageOpTuple[] = [];
-  const localStorage = createStorageObject(createTrackedArea("local", initialLocal, ops));
-  const sessionStorage = createStorageObject(createTrackedArea("session", initialSession, ops));
+  const localStorage = createStorageObject(
+    createTrackedArea("local", ctx.opts.initialLocalStorage, ops),
+  );
+  const sessionStorage = createStorageObject(
+    createTrackedArea("session", ctx.opts.initialSessionStorage, ops),
+  );
 
-  Object.defineProperty(g, "Storage", {
-    value: Storage,
-    configurable: true,
-    writable: true,
-    enumerable: false,
-  });
-  Object.defineProperty(g, "localStorage", {
-    value: localStorage,
-    configurable: true,
-    writable: true,
-    enumerable: true,
-  });
-  Object.defineProperty(g, "sessionStorage", {
-    value: sessionStorage,
-    configurable: true,
-    writable: true,
-    enumerable: true,
-  });
+  defineGlobals(
+    ctx.global,
+    { Storage, localStorage, sessionStorage },
+    { enumerable: (key) => key !== "Storage" },
+  );
 
-  return () => {
-    if (ops.length === 0) return [];
-    return ops.splice(0, ops.length);
+  return {
+    drainStorageOps: () => (ops.length === 0 ? [] : ops.splice(0, ops.length)),
   };
 }

@@ -3,6 +3,7 @@
 mod bridge;
 mod dom_shim;
 mod error;
+mod host_contract;
 mod isolate;
 mod snapshot;
 mod snapshot_gate;
