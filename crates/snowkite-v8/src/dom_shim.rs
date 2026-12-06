@@ -134,6 +134,11 @@ impl JsRuntime {
     pub fn reject_fetch(&mut self, id: u32, error: &str) -> Result<(), EvalError> {
         self.call_hook_reject_fetch(id, error)
     }
+
+    /// Drain all `console.*` messages emitted by page scripts in FIFO order.
+    pub fn drain_console_messages(&self) -> Vec<crate::console::ConsoleMessage> {
+        self.console().borrow_mut().drain()
+    }
 }
 
 #[cfg(test)]

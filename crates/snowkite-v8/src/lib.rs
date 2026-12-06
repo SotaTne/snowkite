@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod console;
 mod dom_shim;
 mod error;
 mod fetch;
@@ -11,6 +12,7 @@ mod snapshot_gate;
 mod timers;
 mod value;
 
+pub use console::ConsoleMessage;
 pub use dom_shim::{DomShimOptions, JsStorageOp};
 pub use error::EvalError;
 pub use fetch::{FetchRequest, FetchResponse};

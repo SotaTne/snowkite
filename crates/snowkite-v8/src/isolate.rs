@@ -10,6 +10,7 @@ use kitesurf_core::DomHandle;
 
 use crate::bridge;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
+use crate::console::{ConsoleQueue, ConsoleQueueHandle};
 use crate::fetch::{FetchQueue, FetchQueueHandle, FetchResponse};
 use crate::host_contract::RuntimeHook;
 use crate::snapshot::DOM_SHIM_SNAPSHOT;
@@ -64,6 +65,7 @@ pub struct JsRuntime {
     unhandled_rejections: UnhandledRejections,
     timers: TimerQueueHandle,
     fetches: FetchQueueHandle,
+    console: ConsoleQueueHandle,
     next_object_id: u64,
 }
 
@@ -101,6 +103,7 @@ impl JsRuntime {
         let unhandled_rejections = UnhandledRejections::default();
         let timers = Rc::new(RefCell::new(TimerQueue::default()));
         let fetches = Rc::new(RefCell::new(FetchQueue::default()));
+        let console = Rc::new(RefCell::new(ConsoleQueue::default()));
 
         let mut isolate = v8::Isolate::new(params);
         isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
@@ -109,6 +112,7 @@ impl JsRuntime {
         isolate.set_slot(unhandled_rejections.clone());
         isolate.set_slot(Rc::clone(&timers));
         isolate.set_slot(Rc::clone(&fetches));
+        isolate.set_slot(Rc::clone(&console));
 
         Self {
             v8: V8Context::new(isolate, snapshot_guard),
@@ -116,6 +120,7 @@ impl JsRuntime {
             unhandled_rejections,
             timers,
             fetches,
+            console,
             next_object_id: 1,
         }
     }
@@ -344,6 +349,10 @@ impl JsRuntime {
 
     pub(crate) fn fetches(&self) -> &FetchQueueHandle {
         &self.fetches
+    }
+
+    pub(crate) fn console(&self) -> &ConsoleQueueHandle {
+        &self.console
     }
 
     /// Borrow the underlying `kitesurf_core::DomHandle`.

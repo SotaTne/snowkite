@@ -18,4 +18,4 @@ pub use browser::Browser;
 pub use error::{RuntimeError, RuntimeResult};
 pub use event_loop::{run_until_idle, EventLoopOptions, EventLoopReport};
 pub use page::Page;
-pub use snowkite_v8::{JsCallArg, JsValue};
+pub use snowkite_v8::{ConsoleMessage, JsCallArg, JsValue};

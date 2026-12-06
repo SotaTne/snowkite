@@ -102,6 +102,7 @@ pub enum CdpEventName {
     LifecycleEvent,
     ExecutionContextCreated,
     ExecutionContextDestroyed,
+    ConsoleApiCalled,
 }
 
 impl CdpEventName {
@@ -116,6 +117,7 @@ impl CdpEventName {
             Self::LifecycleEvent => "Page.lifecycleEvent",
             Self::ExecutionContextCreated => "Runtime.executionContextCreated",
             Self::ExecutionContextDestroyed => "Runtime.executionContextDestroyed",
+            Self::ConsoleApiCalled => "Runtime.consoleAPICalled",
         }
     }
 }
