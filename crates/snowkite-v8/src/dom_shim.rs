@@ -1,7 +1,5 @@
 //! Kitesurf `dom-shim` bootstrap wiring over a V8 Startup Snapshot runtime.
 
-use std::borrow::Cow;
-
 use kitesurf_core::DomHandle;
 use snowkite_state::StorageKind;
 
@@ -46,24 +44,17 @@ impl DomShimOptions {
 }
 
 impl JsRuntime {
-    /// Create a fresh stateless V8 isolate from a `dom-shim` Startup Snapshot
-    /// and wire `document` / `window` using `dom.base_url()`.
-    pub fn with_dom_shim(
-        dom: DomHandle,
-        dom_shim_snapshot: impl Into<Cow<'static, [u8]>>,
-    ) -> Result<Self, EvalError> {
+    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
+    /// Startup Snapshot and wire `document` / `window` using `dom.base_url()`.
+    pub fn with_dom_shim(dom: DomHandle) -> Result<Self, EvalError> {
         let opts = DomShimOptions::for_url(dom.base_url());
-        Self::with_dom_shim_options(dom, dom_shim_snapshot, &opts)
+        Self::with_dom_shim_options(dom, &opts)
     }
 
-    /// Create a fresh stateless V8 isolate from a `dom-shim` Startup Snapshot
-    /// with explicit [`DomShimOptions`].
-    pub fn with_dom_shim_options(
-        dom: DomHandle,
-        dom_shim_snapshot: impl Into<Cow<'static, [u8]>>,
-        opts: &DomShimOptions,
-    ) -> Result<Self, EvalError> {
-        let mut rt = Self::from_snapshot_raw(dom, dom_shim_snapshot);
+    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
+    /// Startup Snapshot with explicit [`DomShimOptions`].
+    pub fn with_dom_shim_options(dom: DomHandle, opts: &DomShimOptions) -> Result<Self, EvalError> {
+        let mut rt = Self::from_dom_shim_snapshot_raw(dom);
         rt.bootstrap_dom_shim(
             BOOTSTRAP_HOOK,
             &[
@@ -111,26 +102,16 @@ impl JsRuntime {
 
 #[cfg(test)]
 mod tests {
-    use crate::{create_js_snapshot, DomHandle, JsRuntime};
+    use crate::{DomHandle, JsRuntime};
 
     #[test]
     fn dom_shim_snapshot_runs_real_browser_dom_apis() {
-        let bundle_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../js/dom-shim-bundle/dist/dom-shim.bundle.js");
-        let bundle_js = std::fs::read_to_string(&bundle_path).unwrap_or_else(|e| {
-            panic!(
-                "missing dom-shim bundle at {} ({e}); run `pnpm --dir js/dom-shim-bundle run build`",
-                bundle_path.display()
-            )
-        });
-
-        let snapshot = create_js_snapshot(&bundle_js).expect("dom-shim snapshot should succeed");
         let dom = DomHandle::new(
             r#"<!doctype html><html><head><title>Snowkite DOM</title></head><body><div id="app" class="root"><p class="item">One</p></div></body></html>"#,
             "https://snowkite.example/demo",
         );
 
-        let mut rt = JsRuntime::with_dom_shim(dom, snapshot).expect("with_dom_shim should succeed");
+        let mut rt = JsRuntime::with_dom_shim(dom).expect("with_dom_shim should succeed");
 
         // Internal bootstrap hooks must not leak to page scripts.
         assert_eq!(

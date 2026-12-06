@@ -8,6 +8,8 @@ use kitesurf_core::DomHandle;
 
 use crate::bridge;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
+use crate::snapshot::DOM_SHIM_SNAPSHOT;
+use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
 
 static V8_INIT: Once = Once::new();
 
@@ -22,15 +24,17 @@ pub fn init_v8() {
 
 /// Owns a `v8::OwnedIsolate`, its `v8::Global<v8::Context>`, and optional private
 /// runtime hooks with guaranteed drop ordering: global handles MUST be declared
-/// before `isolate` so they are released while their owning isolate is still alive.
+/// before `isolate`, and `_snapshot_guard` MUST be declared last so the gate is
+/// only released after `isolate` has been completely disposed.
 struct V8Context {
     hooks: Option<v8::Global<v8::Object>>,
     context: v8::Global<v8::Context>,
     isolate: v8::OwnedIsolate,
+    _snapshot_guard: IsolateGuard<'static>,
 }
 
 impl V8Context {
-    fn new(mut isolate: v8::OwnedIsolate) -> Self {
+    fn new(mut isolate: v8::OwnedIsolate, snapshot_guard: IsolateGuard<'static>) -> Self {
         let context = {
             v8::scope!(let handle_scope, &mut isolate);
             let context = v8::Context::new(handle_scope, Default::default());
@@ -40,6 +44,7 @@ impl V8Context {
             hooks: None,
             context,
             isolate,
+            _snapshot_guard: snapshot_guard,
         }
     }
 }
@@ -54,7 +59,7 @@ pub struct JsRuntime {
 impl JsRuntime {
     /// Create a fresh stateless V8 isolate and bind `dom` onto `globalThis.__ksCore`.
     pub fn new(dom: DomHandle) -> Self {
-        let mut rt = Self::create_raw(dom, v8::CreateParams::default());
+        let mut rt = Self::create_raw(dom, v8::CreateParams::default(), SnapshotKey::Default);
         rt.install_global_core_bridge();
         rt
     }
@@ -63,22 +68,23 @@ impl JsRuntime {
     /// (created by [`crate::create_js_snapshot`]) and bind `dom` onto
     /// `globalThis.__ksCore`.
     pub fn from_snapshot(dom: DomHandle, snapshot: impl Into<Cow<'static, [u8]>>) -> Self {
+        let snapshot = snapshot.into();
+        let key = SnapshotKey::from_bytes(&snapshot);
         let params = v8::CreateParams::default().snapshot_blob(v8::StartupData::from(snapshot));
-        let mut rt = Self::create_raw(dom, params);
+        let mut rt = Self::create_raw(dom, params, key);
         rt.install_global_core_bridge();
         rt
     }
 
-    pub(crate) fn from_snapshot_raw(
-        dom: DomHandle,
-        snapshot: impl Into<Cow<'static, [u8]>>,
-    ) -> Self {
-        let params = v8::CreateParams::default().snapshot_blob(v8::StartupData::from(snapshot));
-        Self::create_raw(dom, params)
+    pub(crate) fn from_dom_shim_snapshot_raw(dom: DomHandle) -> Self {
+        let params = v8::CreateParams::default()
+            .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
+        Self::create_raw(dom, params, SnapshotKey::DomShim)
     }
 
-    pub(crate) fn create_raw(dom: DomHandle, params: v8::CreateParams) -> Self {
+    pub(crate) fn create_raw(dom: DomHandle, params: v8::CreateParams, key: SnapshotKey) -> Self {
         init_v8();
+        let snapshot_guard = acquire_isolate(key);
 
         let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
@@ -90,7 +96,7 @@ impl JsRuntime {
         isolate.set_slot(unhandled_rejections.clone());
 
         Self {
-            v8: V8Context::new(isolate),
+            v8: V8Context::new(isolate, snapshot_guard),
             dom,
             unhandled_rejections,
         }

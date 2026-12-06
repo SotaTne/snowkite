@@ -1,20 +1,28 @@
-use std::sync::Mutex;
+//! V8 Startup Snapshot embedding and creation (`DOM_SHIM_SNAPSHOT`, `create_js_snapshot`).
 
 use crate::error::{extract_exception, EvalError};
 use crate::isolate::init_v8;
+use crate::snapshot_gate::acquire_creator;
 
-static SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
+/// Pre-baked V8 Startup Snapshot for Kitesurf's `dom-shim` bundle, generated at
+/// build time by `build.rs` (zero runtime `SnapshotCreator` overhead).
+pub static DOM_SHIM_SNAPSHOT: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/dom_shim.snapshot.bin"));
 
 /// Compile and execute a pure-JavaScript bootstrap bundle into a V8 Startup
 /// Snapshot blob.
 ///
-/// The resulting bytes can be embedded (e.g. via `include_bytes!`) or kept in
-/// memory and passed to [`crate::JsRuntime::from_snapshot`] so each new isolate
-/// boots with the pre-initialized JS heap (such as `dom-shim`) already loaded,
-/// without requiring any `ExternalReferences` for Rust host callbacks.
+/// Intended primarily for build-time snapshot generation (e.g. from a downstream
+/// `build.rs`, embedded via `include_bytes!`). For Kitesurf's `dom-shim`, use
+/// the pre-baked [`DOM_SHIM_SNAPSHOT`] via [`crate::JsRuntime::with_dom_shim`].
+///
+/// # Synchronization
+/// Waits for all live [`crate::JsRuntime`] instances in this process to drop
+/// before running V8's `SnapshotCreator`. Calling this on a thread that already
+/// holds a live [`crate::JsRuntime`] panics immediately instead of deadlocking.
 pub fn create_js_snapshot(bootstrap_js: &str) -> Result<Vec<u8>, EvalError> {
     init_v8();
-    let _guard = SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = acquire_creator();
 
     let mut isolate = v8::Isolate::snapshot_creator(None, None);
     let eval_result = {
@@ -31,14 +39,13 @@ pub fn create_js_snapshot(bootstrap_js: &str) -> Result<Vec<u8>, EvalError> {
                 });
             };
 
-            match v8::Script::compile(try_catch, code, None) {
-                Some(script) => match script.run(try_catch) {
-                    Some(_) => {
-                        try_catch.perform_microtask_checkpoint();
-                        Ok(())
-                    }
-                    None => Err(extract_exception(try_catch)),
-                },
+            match v8::Script::compile(try_catch, code, None)
+                .and_then(|script| script.run(try_catch))
+            {
+                Some(_) => {
+                    try_catch.perform_microtask_checkpoint();
+                    Ok(())
+                }
                 None => Err(extract_exception(try_catch)),
             }
         };
@@ -86,26 +93,28 @@ mod tests {
         assert!(!snapshot.is_empty());
 
         {
-            let dom = DomHandle::new(
+            let dom_a = DomHandle::new(
                 "<html><head><title>SnapA</title></head><body></body></html>",
                 "https://snap-a.example/",
             );
-            let mut rt = JsRuntime::from_snapshot(dom, snapshot.clone());
-            let out = rt
-                .eval_to_string("globalThis.buildMiniDoc(__ksCore).summary()")
-                .unwrap();
-            assert_eq!(out, "SnapA@https://snap-a.example/");
+            let mut rt_a = JsRuntime::from_snapshot(dom_a, snapshot.clone());
+            assert_eq!(
+                rt_a.eval_to_string("globalThis.buildMiniDoc(__ksCore).summary()")
+                    .unwrap(),
+                "SnapA@https://snap-a.example/"
+            );
         }
         {
-            let dom = DomHandle::new(
+            let dom_b = DomHandle::new(
                 "<html><head><title>SnapB</title></head><body></body></html>",
                 "https://snap-b.example/",
             );
-            let mut rt = JsRuntime::from_snapshot(dom, snapshot);
-            let out = rt
-                .eval_to_string("globalThis.buildMiniDoc(__ksCore).summary()")
-                .unwrap();
-            assert_eq!(out, "SnapB@https://snap-b.example/");
+            let mut rt_b = JsRuntime::from_snapshot(dom_b, snapshot);
+            assert_eq!(
+                rt_b.eval_to_string("globalThis.buildMiniDoc(__ksCore).summary()")
+                    .unwrap(),
+                "SnapB@https://snap-b.example/"
+            );
         }
     }
 
@@ -116,5 +125,53 @@ mod tests {
             err.message.contains("SyntaxError"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn mixed_snapshots_and_creator_are_safe_across_threads() {
+        let mut handles = Vec::new();
+
+        for i in 0..3 {
+            handles.push(std::thread::spawn(move || {
+                let dom = DomHandle::new("<p>default</p>", "https://default.test/");
+                let mut rt = JsRuntime::new(dom);
+                assert_eq!(
+                    rt.eval_to_string(&format!("{i} + 10")).unwrap(),
+                    (i + 10).to_string()
+                );
+            }));
+        }
+
+        for i in 0..3 {
+            handles.push(std::thread::spawn(move || {
+                let dom = DomHandle::new(
+                    &format!(
+                        "<!doctype html><html><head><title>D{i}</title></head><body></body></html>"
+                    ),
+                    "https://dom.test/",
+                );
+                let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+                assert_eq!(
+                    rt.eval_to_string("document.title").unwrap(),
+                    format!("D{i}")
+                );
+            }));
+        }
+
+        for i in 0..2 {
+            handles.push(std::thread::spawn(move || {
+                let blob = create_js_snapshot(&format!("globalThis.snapVal = {i};")).unwrap();
+                let dom = DomHandle::new("<p>custom</p>", "https://custom.test/");
+                let mut rt = JsRuntime::from_snapshot(dom, blob);
+                assert_eq!(
+                    rt.eval_to_string("globalThis.snapVal").unwrap(),
+                    i.to_string()
+                );
+            }));
+        }
+
+        for h in handles {
+            h.join().expect("concurrent V8 thread must not panic");
+        }
     }
 }
