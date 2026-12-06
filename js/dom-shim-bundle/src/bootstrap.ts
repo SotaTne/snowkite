@@ -40,7 +40,9 @@ export interface SnowkiteRuntimeHooks {
 export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
   function bootstrapDom(core: never, opts: BootstrapOpts): SnowkiteRuntimeHooks {
     const g = globalThis as Record<string, unknown>;
-    // One-shot hook: remove immediately so page scripts never observe it.
+    // One-shot hook: remove from `globalThis` immediately on entry.
+    // The currently running `bootstrapDom` invocation continues uninterrupted,
+    // while ensuring `buildDocument`, error paths, and page scripts never observe it.
     delete g[BOOTSTRAP_HOOK];
 
     const bag = buildDocument(core, opts);
