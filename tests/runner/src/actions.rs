@@ -6,3 +6,4 @@ pub mod report;
 pub mod server;
 pub mod specs;
 pub mod stamp;
+pub mod wpt_server;
