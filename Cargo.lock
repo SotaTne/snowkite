@@ -3345,6 +3345,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "snowkite-cdp"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "snowkite-io",
+ "snowkite-runtime",
+ "snowkite-state",
+ "snowkite-state-std",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "snowkite-io"
 version = "0.1.0"
 dependencies = [
