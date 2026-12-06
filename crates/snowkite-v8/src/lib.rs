@@ -5,6 +5,7 @@ mod dom_shim;
 mod error;
 mod isolate;
 mod snapshot;
+mod snapshot_gate;
 
 pub use dom_shim::{DomShimOptions, JsStorageOp};
 pub use error::EvalError;

@@ -8,7 +8,8 @@ use kitesurf_core::DomHandle;
 
 use crate::bridge;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
-use crate::snapshot::{acquire_isolate, IsolateGuard, SnapshotKey, DOM_SHIM_SNAPSHOT};
+use crate::snapshot::DOM_SHIM_SNAPSHOT;
+use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
 
 static V8_INIT: Once = Once::new();
 
@@ -29,11 +30,11 @@ struct V8Context {
     hooks: Option<v8::Global<v8::Object>>,
     context: v8::Global<v8::Context>,
     isolate: v8::OwnedIsolate,
-    _snapshot_guard: IsolateGuard,
+    _snapshot_guard: IsolateGuard<'static>,
 }
 
 impl V8Context {
-    fn new(mut isolate: v8::OwnedIsolate, snapshot_guard: IsolateGuard) -> Self {
+    fn new(mut isolate: v8::OwnedIsolate, snapshot_guard: IsolateGuard<'static>) -> Self {
         let context = {
             v8::scope!(let handle_scope, &mut isolate);
             let context = v8::Context::new(handle_scope, Default::default());
