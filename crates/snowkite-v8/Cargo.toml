@@ -10,5 +10,8 @@ v8 = "152.2.0"
 kitesurf-core = { path = "../../vendor/kitesurf-core", default-features = false, features = ["native-host", "blitz", "pdf"] }
 snowkite-state = { path = "../snowkite-state" }
 
+[build-dependencies]
+v8 = "152.2.0"
+
 [lints]
 workspace = true

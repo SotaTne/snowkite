@@ -23,20 +23,15 @@ pub struct Page {
 }
 
 impl Page {
-    /// Materialize a page from fetched HTML, boot `dom-shim` from `dom_shim_snapshot`,
-    /// and execute inline classic `<script>` elements in document order.
-    pub fn load(
-        url: Url,
-        html: &str,
-        initial_cookie_string: &str,
-        dom_shim_snapshot: Vec<u8>,
-    ) -> RuntimeResult<Self> {
+    /// Materialize a page from fetched HTML, boot `dom-shim` from the build-time
+    /// V8 Startup Snapshot, and execute inline classic `<script>` elements in document order.
+    pub fn load(url: Url, html: &str, initial_cookie_string: &str) -> RuntimeResult<Self> {
         let opts = DomShimOptions {
             page_url: url.to_string(),
             initial_cookie_string: initial_cookie_string.to_string(),
             ..DomShimOptions::default()
         };
-        Self::load_with_options(url, html, &opts, dom_shim_snapshot)
+        Self::load_with_options(url, html, &opts)
     }
 
     /// Materialize a page seeded with cookies and Web Storage from `state`.
@@ -44,7 +39,6 @@ impl Page {
         url: Url,
         html: &str,
         state: &S,
-        dom_shim_snapshot: Vec<u8>,
     ) -> RuntimeResult<Self> {
         let origin = url.origin().ascii_serialization();
         let initial_cookie_string = document_cookie_string(state.cookies(), &url)?;
@@ -56,17 +50,12 @@ impl Page {
             initial_local_storage,
             initial_session_storage,
         };
-        Self::load_with_options(url, html, &opts, dom_shim_snapshot)
+        Self::load_with_options(url, html, &opts)
     }
 
-    fn load_with_options(
-        url: Url,
-        html: &str,
-        opts: &DomShimOptions,
-        dom_shim_snapshot: Vec<u8>,
-    ) -> RuntimeResult<Self> {
+    fn load_with_options(url: Url, html: &str, opts: &DomShimOptions) -> RuntimeResult<Self> {
         let dom = DomHandle::new(html, url.as_str());
-        let runtime = JsRuntime::with_dom_shim_options(dom, dom_shim_snapshot, opts)?;
+        let runtime = JsRuntime::with_dom_shim_options(dom, opts)?;
         let mut page = Self { url, runtime };
         page.run_inline_scripts()?;
         Ok(page)
@@ -147,7 +136,6 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_dom_shim_snapshot;
     use snowkite_state_std::MemoryStateProvider;
 
     #[test]
@@ -167,7 +155,6 @@ mod tests {
             Url::parse("https://a.test/page").unwrap(),
             html,
             "theme=dark",
-            test_dom_shim_snapshot(),
         )
         .unwrap();
 
@@ -195,13 +182,8 @@ mod tests {
             "sessionStorage.setItem('step', '1');",
             "</script></body></html>",
         );
-        let mut page = Page::load_with_state(
-            Url::parse("https://a.test/app").unwrap(),
-            html,
-            &state,
-            test_dom_shim_snapshot(),
-        )
-        .unwrap();
+        let mut page =
+            Page::load_with_state(Url::parse("https://a.test/app").unwrap(), html, &state).unwrap();
 
         assert_eq!(
             page.eval_to_string("localStorage.getItem('seeded') + '|' + localStorage.user")

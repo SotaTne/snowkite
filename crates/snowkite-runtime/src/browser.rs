@@ -35,23 +35,17 @@ pub(crate) struct WalkResult {
 pub struct Browser<S: StateProvider> {
     client: reqwest::Client,
     state: S,
-    dom_shim_snapshot: Vec<u8>,
 }
 
 impl<S: StateProvider> Browser<S> {
-    /// Create a new browser using `state` for persistence and `dom_shim_snapshot`
-    /// (produced by [`snowkite_v8::create_js_snapshot`]) for fast page startup.
-    pub fn new(state: S, dom_shim_snapshot: Vec<u8>) -> RuntimeResult<Self> {
+    /// Create a new browser using `state` for persistence.
+    pub fn new(state: S) -> RuntimeResult<Self> {
         // Handle redirects manually so each hop applies cookie policy via `StateProvider`.
         let client = reqwest::Client::builder()
             .redirect(Policy::none())
             .user_agent("Snowkite/0.1")
             .build()?;
-        Ok(Self {
-            client,
-            state,
-            dom_shim_snapshot,
-        })
+        Ok(Self { client, state })
     }
 
     pub fn state(&self) -> &S {
@@ -82,12 +76,7 @@ impl<S: StateProvider> Browser<S> {
     {
         let target = Url::parse(url)?;
         let walk = walk_redirects(target, self.state.cookies_mut(), fetch_hop).await?;
-        let mut page = Page::load_with_state(
-            walk.final_url,
-            &walk.body,
-            &self.state,
-            self.dom_shim_snapshot.clone(),
-        )?;
+        let mut page = Page::load_with_state(walk.final_url, &walk.body, &self.state)?;
         page.sync_state(&mut self.state)?;
         Ok(page)
     }
@@ -185,14 +174,12 @@ async fn send_reqwest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_dom_shim_snapshot;
     use snowkite_state_std::MemoryStateProvider;
 
     #[tokio::test]
     async fn browser_goto_follows_redirect_persists_cookies_and_runs_inline_scripts() {
         let mut seen = Vec::new();
-        let mut browser =
-            Browser::new(MemoryStateProvider::new(), test_dom_shim_snapshot()).unwrap();
+        let mut browser = Browser::new(MemoryStateProvider::new()).unwrap();
 
         let mut page = browser
             .goto_with("https://a.test/login", |url, cookie_hdr| {
@@ -292,8 +279,7 @@ mod tests {
 
     #[tokio::test]
     async fn browser_persists_js_cookie_and_storage_writes_across_navigations() {
-        let mut browser =
-            Browser::new(MemoryStateProvider::new(), test_dom_shim_snapshot()).unwrap();
+        let mut browser = Browser::new(MemoryStateProvider::new()).unwrap();
 
         // Navigation 1: server sets HttpOnly `sid`; JS writes `js_tok`, attempts to
         // overwrite `sid` (must be ignored), and writes localStorage / sessionStorage.
