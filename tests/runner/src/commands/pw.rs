@@ -1,16 +1,16 @@
 //! `cargo suite pw` — upstream Playwright page test suite runner.
 
-use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 use tokio::process::Command as AsyncCommand;
 
 use crate::actions::process::run_checked;
+use crate::actions::report::ReportSummary;
 use crate::actions::server::RunningServer;
-use crate::actions::stamp;
+use crate::actions::{fs as xfs, git, specs, stamp};
 use crate::cli::PwArgs;
 use crate::config::{PwSuiteConfig, SuiteConfig};
 
@@ -19,36 +19,6 @@ struct PwStamp {
     tag: String,
     #[serde(rename = "patchesSha256")]
     patches_sha256: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum AllowListEntry {
-    File(String),
-    Detailed { file: String },
-}
-
-impl AllowListEntry {
-    fn file(&self) -> &str {
-        match self {
-            Self::File(f) | Self::Detailed { file: f } => f,
-        }
-    }
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct ReportSummary {
-    passed: usize,
-    failed: usize,
-    timed_out: usize,
-    skipped: usize,
-    other: usize,
-}
-
-impl ReportSummary {
-    fn total(&self) -> usize {
-        self.passed + self.failed + self.timed_out + self.skipped + self.other
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,12 +58,11 @@ struct ReportResult {
 pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
     let pw_dir = cfg.cache_dir("playwright", Some("SNOWKITE_PW_DIR"));
     let vendor_pw = cfg.vendor_suite_dir("pw");
-    let patch_dir = vendor_pw.join("patches");
     let skipped = ensure_setup(
         cfg.repo_root(),
         cfg.pw(),
         &pw_dir,
-        &patch_dir,
+        &vendor_pw.join("patches"),
         args.force_setup,
     )?;
 
@@ -103,18 +72,15 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let allow_list = load_allow_list(&vendor_pw.join("pw-tests.json"))?;
-    let mut requested: Vec<String> = args.spec;
-    requested.extend(args.specs);
-
-    let selected = select_specs(&allow_list, args.filter.as_deref(), &requested);
+    let allow_list = specs::load_allow_list(&vendor_pw.join("pw-tests.json"))?;
+    let requested: Vec<String> = args.spec.into_iter().chain(args.specs).collect();
+    let selected = specs::select_items(&allow_list, args.filter.as_deref(), &requested);
     if selected.is_empty() {
         return Err("no allow-listed Playwright specs matched selection".to_string());
     }
 
     let out_dir = cfg.results_dir("pw");
-    fs::create_dir_all(&out_dir)
-        .map_err(|e| format!("failed to create {}: {e}", out_dir.display()))?;
+    xfs::ensure_dir(&out_dir)?;
     let json_out = out_dir.join("report.json");
     let _ = fs::remove_file(&json_out);
 
@@ -132,15 +98,16 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
 
     let mut cmd = AsyncCommand::new("node");
     cmd.current_dir(&pw_dir)
-        .arg("packages/playwright/cli.js")
-        .arg("test")
-        .arg("--config=tests/kitesurf/playwright.config.ts")
+        .args([
+            "packages/playwright/cli.js",
+            "test",
+            "--config=tests/kitesurf/playwright.config.ts",
+        ])
         .args(&selected)
         .env("NPM_TOKEN", std::env::var("NPM_TOKEN").unwrap_or_default())
         .env("PWPAGE_IMPL", "kitesurf")
         .env("KITESURF_WS", server.ws_endpoint())
         .env("PWTEST_JSON_OUTPUT", &json_out);
-
     if let Some(grep) = &args.grep {
         cmd.arg("--grep").arg(grep);
     }
@@ -149,21 +116,12 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
         .status()
         .await
         .map_err(|e| format!("failed to launch Playwright CLI (`node`): {e}"))?;
-
     server.stop().await;
 
     if json_out.exists() {
         let raw = fs::read_to_string(&json_out)
             .map_err(|e| format!("failed to read {}: {e}", json_out.display()))?;
-        let summary = summarize_report(&raw)?;
-        println!(
-            "\n[pw] summary: PASS={} FAIL={} TIMEOUT={} SKIP={} (total {})",
-            summary.passed,
-            summary.failed,
-            summary.timed_out,
-            summary.skipped,
-            summary.total()
-        );
+        println!("\n[pw] summary: {}", summarize_report(&raw)?);
     }
 
     Ok(if status.success() {
@@ -173,23 +131,6 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
     })
 }
 
-fn list_patches(patch_dir: &Path) -> Result<Vec<PathBuf>, String> {
-    if !patch_dir.exists() {
-        return Err(format!(
-            "Playwright patches not found at {}; run `cargo xtask sync` first",
-            patch_dir.display()
-        ));
-    }
-    let mut patches: Vec<PathBuf> = fs::read_dir(patch_dir)
-        .map_err(|e| format!("failed to read {}: {e}", patch_dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("patch"))
-        .collect();
-    patches.sort();
-    Ok(patches)
-}
-
 fn ensure_setup(
     root: &Path,
     pw_cfg: &PwSuiteConfig,
@@ -197,7 +138,7 @@ fn ensure_setup(
     patch_dir: &Path,
     force: bool,
 ) -> Result<bool, String> {
-    let patches = list_patches(patch_dir)?;
+    let patches = git::list_patches(patch_dir)?;
     let expected = PwStamp {
         tag: pw_cfg.tag.clone(),
         patches_sha256: stamp::hash_files(&patches)?,
@@ -211,51 +152,12 @@ fn ensure_setup(
         println!("[pw-setup] stamp mismatch (tag or patches changed) — rebuilding cache");
     }
 
-    if pw_dir.exists() {
-        println!("[pw-setup] removing existing {}", pw_dir.display());
-        fs::remove_dir_all(pw_dir)
-            .map_err(|e| format!("failed to remove {}: {e}", pw_dir.display()))?;
-    }
-    if let Some(parent) = pw_dir.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
-    }
-
-    println!(
-        "[pw-setup] cloning {} @ {} (depth=1) -> {}",
-        pw_cfg.repo,
-        pw_cfg.tag,
-        pw_dir.display()
-    );
-    run_checked(
-        "pw-setup",
-        "git",
-        &[
-            "clone",
-            "--depth=1",
-            "--branch",
-            &pw_cfg.tag,
-            "--single-branch",
-            &pw_cfg.repo,
-            &pw_dir.to_string_lossy(),
-        ],
-        root,
-    )?;
-
-    for patch in &patches {
-        let name = patch.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        println!("[pw-setup] applying {name}");
-        run_checked(
-            "pw-setup",
-            "git",
-            &["apply", "--whitespace=nowarn", &patch.to_string_lossy()],
-            pw_dir,
-        )?;
-    }
+    xfs::reset_dir(pw_dir)?;
+    git::clone_tag("pw-setup", &pw_cfg.repo, &pw_cfg.tag, pw_dir, root)?;
+    git::apply_patches("pw-setup", &patches, pw_dir)?;
 
     println!("[pw-setup] npm ci");
     run_checked("pw-setup", "npm", &["ci"], pw_dir)?;
-
     println!("[pw-setup] npm run build");
     run_checked("pw-setup", "npm", &["run", "build"], pw_dir)?;
 
@@ -266,38 +168,6 @@ fn ensure_setup(
         pw_dir.display()
     );
     Ok(false)
-}
-
-fn load_allow_list(path: &Path) -> Result<Vec<String>, String> {
-    if !path.exists() {
-        return Err(format!(
-            "{} not found; run `cargo xtask sync` first",
-            path.display()
-        ));
-    }
-    let raw =
-        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    parse_allow_list(&raw)
-}
-
-fn parse_allow_list(raw: &str) -> Result<Vec<String>, String> {
-    let entries: Vec<AllowListEntry> =
-        serde_json::from_str(raw).map_err(|e| format!("invalid pw-tests.json: {e}"))?;
-    Ok(entries.into_iter().map(|e| e.file().to_string()).collect())
-}
-
-fn select_specs(allow_list: &[String], filter: Option<&str>, requested: &[String]) -> Vec<String> {
-    let want: Option<HashSet<&str>> = if requested.is_empty() {
-        None
-    } else {
-        Some(requested.iter().map(String::as_str).collect())
-    };
-    allow_list
-        .iter()
-        .filter(|file| filter.is_none_or(|sub| file.contains(sub)))
-        .filter(|file| want.as_ref().is_none_or(|set| set.contains(file.as_str())))
-        .cloned()
-        .collect()
 }
 
 fn summarize_report(raw: &str) -> Result<ReportSummary, String> {
@@ -338,19 +208,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn allow_list_parses_strings_and_objects() {
-        let raw = r#"["page-basic.spec.ts", {"file": "page-evaluate.spec.ts", "only": ["smoke"]}]"#;
-        let parsed = parse_allow_list(raw).unwrap();
-        assert_eq!(parsed, vec!["page-basic.spec.ts", "page-evaluate.spec.ts"]);
-
-        let filtered = select_specs(&parsed, Some("eval"), &[]);
-        assert_eq!(filtered, vec!["page-evaluate.spec.ts"]);
-
-        let exact = select_specs(&parsed, None, &["page-basic.spec.ts".to_string()]);
-        assert_eq!(exact, vec!["page-basic.spec.ts"]);
-    }
-
-    #[test]
     fn report_summary_counts_nested_suites() {
         let raw = r#"{
             "suites": [{
@@ -377,6 +234,9 @@ mod tests {
                 other: 0,
             }
         );
-        assert_eq!(summary.total(), 4);
+        assert_eq!(
+            summary.to_string(),
+            "PASS=1 FAIL=1 TIMEOUT=1 SKIP=1 (total 4)"
+        );
     }
 }
