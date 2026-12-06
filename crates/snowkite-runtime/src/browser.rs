@@ -11,6 +11,7 @@ use url::Url;
 use crate::cookies::{apply_set_cookie_header, cookie_header_for_url};
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::page::Page;
+use crate::scripts::{order_for_execution, scan_classic_scripts, ScriptSource};
 
 /// Matches WHATWG Fetch and Kitesurf's `MAX_REDIRECT_HOPS`.
 pub const MAX_REDIRECT_HOPS: usize = 20;
@@ -26,6 +27,7 @@ pub(crate) struct HopResponse {
 /// Final outcome of [`walk_redirects`].
 pub(crate) struct WalkResult {
     pub final_url: Url,
+    pub status: StatusCode,
     pub body: String,
     #[allow(dead_code)]
     pub hops: usize,
@@ -69,14 +71,37 @@ impl<S: StateProvider> Browser<S> {
 
     /// Core navigation pipeline parameterized by a single-hop `fetch_hop` closure
     /// (mirrors Kitesurf's `walkRedirects({ fetchHop })` design for zero-I/O testing).
-    pub(crate) async fn goto_with<F, Fut>(&mut self, url: &str, fetch_hop: F) -> RuntimeResult<Page>
+    pub(crate) async fn goto_with<F, Fut>(
+        &mut self,
+        url: &str,
+        mut fetch_hop: F,
+    ) -> RuntimeResult<Page>
     where
         F: FnMut(Url, Option<String>) -> Fut,
         Fut: Future<Output = RuntimeResult<HopResponse>>,
     {
         let target = Url::parse(url)?;
-        let walk = walk_redirects(target, self.state.cookies_mut(), fetch_hop).await?;
-        let mut page = Page::load_with_state(walk.final_url, &walk.body, &self.state)?;
+        let walk = walk_redirects(target, self.state.cookies_mut(), &mut fetch_hop).await?;
+        let mut page = Page::init_with_state(walk.final_url, &walk.body, &self.state)?;
+
+        let scripts = order_for_execution(scan_classic_scripts(&walk.body, page.url()));
+        for script in scripts {
+            match script.source {
+                ScriptSource::Inline(code) => {
+                    page.eval_to_string(&code)?;
+                }
+                ScriptSource::External(script_url) => {
+                    let fetched =
+                        walk_redirects(script_url, self.state.cookies_mut(), &mut fetch_hop)
+                            .await?;
+                    if fetched.status.is_success() && !fetched.body.trim().is_empty() {
+                        page.refresh_cookie_string(&self.state)?;
+                        page.eval_to_string(&fetched.body)?;
+                    }
+                }
+            }
+        }
+
         page.sync_state(&mut self.state)?;
         Ok(page)
     }
@@ -116,6 +141,7 @@ where
 
         return Ok(WalkResult {
             final_url: current,
+            status: resp.status,
             body: resp.body,
             hops,
         });
@@ -333,5 +359,87 @@ mod tests {
                 .unwrap(),
             "alice|42"
         );
+    }
+
+    #[tokio::test]
+    async fn browser_loads_external_inline_and_defer_scripts_in_html_order() {
+        let mut browser = Browser::new(MemoryStateProvider::new()).unwrap();
+        let mut script_cookies = Vec::new();
+
+        let mut page = browser
+            .goto_with("https://a.test/app/index.html", |url, cookie_hdr| {
+                if url.path().ends_with(".js") {
+                    script_cookies.push((url.to_string(), cookie_hdr.clone()));
+                }
+                let resp = match url.as_str() {
+                    "https://a.test/app/index.html" => HopResponse {
+                        status: StatusCode::OK,
+                        location: None,
+                        set_cookies: vec!["session=ok; Path=/".to_string()],
+                        body: concat!(
+                            "<!doctype html><html><head>",
+                            "<base href=\"https://a.test/static/\">",
+                            "<script>globalThis.log = ['inline-1'];</script>",
+                            "<script defer src=\"defer-1.js\"></script>",
+                            "<script src=\"old-lib.js\"></script>",
+                            "<script src=\"missing.js\"></script>",
+                            "<script type=\"module\" src=\"mod.js\"></script>",
+                            "</head><body>",
+                            "<script>globalThis.log.push('inline-2');</script>",
+                            "<script defer src=\"defer-2.js\"></script>",
+                            "</body></html>",
+                        )
+                        .to_string(),
+                    },
+                    "https://a.test/static/old-lib.js" => HopResponse {
+                        status: StatusCode::FOUND,
+                        location: Some("/static/lib.js".to_string()),
+                        set_cookies: vec!["from_script=1; Path=/".to_string()],
+                        body: String::new(),
+                    },
+                    "https://a.test/static/lib.js" => HopResponse {
+                        status: StatusCode::OK,
+                        location: None,
+                        set_cookies: Vec::new(),
+                        body: "globalThis.log.push('ext-lib:' + document.cookie);".to_string(),
+                    },
+                    "https://a.test/static/missing.js" => HopResponse {
+                        status: StatusCode::NOT_FOUND,
+                        location: None,
+                        set_cookies: Vec::new(),
+                        body: "throw new Error('404 body must not execute');".to_string(),
+                    },
+                    "https://a.test/static/defer-1.js" => HopResponse {
+                        status: StatusCode::OK,
+                        location: None,
+                        set_cookies: Vec::new(),
+                        body: "globalThis.log.push('defer-1');".to_string(),
+                    },
+                    "https://a.test/static/defer-2.js" => HopResponse {
+                        status: StatusCode::OK,
+                        location: None,
+                        set_cookies: Vec::new(),
+                        body: "globalThis.log.push('defer-2');".to_string(),
+                    },
+                    other => panic!("unexpected URL fetched: {other}"),
+                };
+                async move { Ok(resp) }
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            page.eval_to_string("globalThis.log.join('|')").unwrap(),
+            "inline-1|ext-lib:from_script=1; session=ok|inline-2|defer-1|defer-2"
+        );
+        // Verify cookies were sent to external script requests and `mod.js` was never fetched.
+        assert_eq!(
+            script_cookies[0],
+            (
+                "https://a.test/static/old-lib.js".to_string(),
+                Some("session=ok".to_string())
+            )
+        );
+        assert!(script_cookies.iter().all(|(u, _)| !u.ends_with("mod.js")));
     }
 }

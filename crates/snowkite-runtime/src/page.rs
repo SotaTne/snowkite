@@ -6,15 +6,7 @@ use url::Url;
 
 use crate::cookies::{apply_document_cookie_write, document_cookie_string};
 use crate::error::RuntimeResult;
-
-/// Inline classic `<script>` elements: excludes external `<script src="...">`
-/// and non-JavaScript data blocks (e.g. `type="application/json"`, `type="module"`).
-const INLINE_CLASSIC_SCRIPT_SELECTOR: &str = concat!(
-    "script:not([src]):not([type]), ",
-    "script:not([src])[type=\"\"], ",
-    "script:not([src])[type=\"text/javascript\" i], ",
-    "script:not([src])[type=\"application/javascript\" i]",
-);
+use crate::scripts::{scan_classic_scripts, ScriptSource};
 
 /// A live browser page navigated by [`crate::Browser`].
 pub struct Page {
@@ -31,11 +23,27 @@ impl Page {
             initial_cookie_string: initial_cookie_string.to_string(),
             ..DomShimOptions::default()
         };
-        Self::load_with_options(url, html, &opts)
+        let mut page = Self::init_with_options(url, html, &opts)?;
+        page.run_inline_scripts(html)?;
+        Ok(page)
     }
 
-    /// Materialize a page seeded with cookies and Web Storage from `state`.
+    /// Materialize a page seeded with cookies and Web Storage from `state` and
+    /// execute inline classic `<script>` elements in document order.
     pub fn load_with_state<S: StateProvider>(
+        url: Url,
+        html: &str,
+        state: &S,
+    ) -> RuntimeResult<Self> {
+        let mut page = Self::init_with_state(url, html, state)?;
+        page.run_inline_scripts(html)?;
+        Ok(page)
+    }
+
+    /// Boot `dom-shim` seeded from `state` without executing `<script>` elements yet
+    /// (used by [`crate::Browser`] so external `<script src>` and inline scripts run
+    /// together in HTML order).
+    pub(crate) fn init_with_state<S: StateProvider>(
         url: Url,
         html: &str,
         state: &S,
@@ -50,15 +58,24 @@ impl Page {
             initial_local_storage,
             initial_session_storage,
         };
-        Self::load_with_options(url, html, &opts)
+        Self::init_with_options(url, html, &opts)
     }
 
-    fn load_with_options(url: Url, html: &str, opts: &DomShimOptions) -> RuntimeResult<Self> {
+    fn init_with_options(url: Url, html: &str, opts: &DomShimOptions) -> RuntimeResult<Self> {
         let dom = DomHandle::new(html, url.as_str());
         let runtime = JsRuntime::with_dom_shim_options(dom, opts)?;
-        let mut page = Self { url, runtime };
-        page.run_inline_scripts()?;
-        Ok(page)
+        Ok(Self { url, runtime })
+    }
+
+    /// Refresh the script-visible `document.cookie` snapshot from `state`
+    /// (e.g. after an external `<script src>` response set new cookies).
+    pub(crate) fn refresh_cookie_string<S: StateProvider>(
+        &mut self,
+        state: &S,
+    ) -> RuntimeResult<()> {
+        let updated = document_cookie_string(state.cookies(), &self.url)?;
+        self.runtime.set_cookie_string(&updated)?;
+        Ok(())
     }
 
     /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`
@@ -69,8 +86,7 @@ impl Page {
             for raw in cookie_writes {
                 apply_document_cookie_write(state.cookies_mut(), &raw, &self.url)?;
             }
-            let updated = document_cookie_string(state.cookies(), &self.url)?;
-            self.runtime.set_cookie_string(&updated)?;
+            self.refresh_cookie_string(state)?;
         }
 
         let origin = self.url.origin().ascii_serialization();
@@ -110,20 +126,14 @@ impl Page {
         self.runtime.take_unhandled_rejections()
     }
 
-    /// Execute all inline classic `<script>` elements currently in the document
-    /// in tree order as top-level classic scripts.
-    fn run_inline_scripts(&mut self) -> RuntimeResult<()> {
-        let script_ids = self
-            .runtime
-            .dom()
-            .query_selector_all_native(INLINE_CLASSIC_SCRIPT_SELECTOR)
-            .unwrap_or_default();
-
-        let sources: Vec<String> = script_ids
+    /// Execute all inline classic `<script>` elements in `html` in document order.
+    fn run_inline_scripts(&mut self, html: &str) -> RuntimeResult<()> {
+        let sources: Vec<String> = scan_classic_scripts(html, &self.url)
             .into_iter()
-            .filter_map(|id| u32::try_from(id).ok())
-            .map(|uid| self.runtime.dom().text_content(uid))
-            .filter(|code| !code.trim().is_empty())
+            .filter_map(|script| match script.source {
+                ScriptSource::Inline(code) => Some(code),
+                ScriptSource::External(_) => None,
+            })
             .collect();
 
         for code in sources {
