@@ -134,8 +134,10 @@ mod tests {
 
         assert!(manifest.vendor.copy["kitesurf-core"].allow_patches);
         assert!(!manifest.vendor.copy["dom-shim"].allow_patches);
-        assert!(!manifest.vendor.copy["tests"].allow_patches);
-        assert!(!manifest.vendor.copy["playwright-patches"].allow_patches);
+        assert!(!manifest.vendor.copy["tests-pw"].allow_patches);
+        assert!(!manifest.vendor.copy["tests-pw-patches"].allow_patches);
+        assert!(!manifest.vendor.copy["tests-wpt"].allow_patches);
+        assert!(!manifest.vendor.copy["tests-pptr"].allow_patches);
 
         let dom_shim = &manifest.vendor.copy["dom-shim"];
         assert_eq!(
