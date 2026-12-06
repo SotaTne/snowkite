@@ -10,6 +10,9 @@ use snowkite_state::StateProvider;
 use url::Url;
 
 use crate::browser::{self, BrowserMethod};
+use crate::emulation::{self, EmulationMethod};
+use crate::log::{self, LogMethod};
+use crate::network::{self, NetworkMethod};
 use crate::page::PageMethod;
 use crate::protocol::{
     CdpError, CdpEvent, CdpEventName, CdpOutgoing, CdpRequest, CdpResponse, PARSE_ERROR,
@@ -22,6 +25,9 @@ pub(crate) const ABOUT_BLANK: &str = "about:blank";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CdpMethod {
     Browser(BrowserMethod),
+    Emulation(EmulationMethod),
+    Log(LogMethod),
+    Network(NetworkMethod),
     Target(TargetMethod),
     Page(PageMethod),
     Runtime(RuntimeMethod),
@@ -34,6 +40,9 @@ impl CdpMethod {
         };
         let parsed = match domain {
             "Browser" => BrowserMethod::parse(name).map(Self::Browser),
+            "Emulation" => EmulationMethod::parse(name).map(Self::Emulation),
+            "Log" => LogMethod::parse(name).map(Self::Log),
+            "Network" => NetworkMethod::parse(name).map(Self::Network),
             "Target" => TargetMethod::parse(name).map(Self::Target),
             "Page" => PageMethod::parse(name).map(Self::Page),
             "Runtime" => RuntimeMethod::parse(name).map(Self::Runtime),
@@ -80,7 +89,7 @@ pub(crate) struct ExecutionContextAuxData<'a> {
 pub(crate) struct ExecutionContextDescription<'a> {
     pub(crate) id: u64,
     pub(crate) origin: String,
-    pub(crate) name: &'static str,
+    pub(crate) name: &'a str,
     pub(crate) unique_id: String,
     pub(crate) aux_data: ExecutionContextAuxData<'a>,
 }
@@ -92,7 +101,10 @@ pub(crate) struct TargetEntry {
     pub(crate) context_id: u64,
     pub(crate) page: Option<Page>,
     pub(crate) page_events_enabled: bool,
+    pub(crate) lifecycle_events_enabled: bool,
     pub(crate) runtime_events_enabled: bool,
+    /// Named isolated/utility worlds registered via `Page.addScriptToEvaluateOnNewDocument`.
+    pub(crate) utility_worlds: Vec<(String, u64)>,
 }
 
 impl TargetEntry {
@@ -145,6 +157,24 @@ impl TargetEntry {
             aux_data: ExecutionContextAuxData {
                 is_default: true,
                 kind: "default",
+                frame_id: &self.frame_id,
+            },
+        }
+    }
+
+    pub(crate) fn world_context_info<'a>(
+        &'a self,
+        id: u64,
+        name: &'a str,
+    ) -> ExecutionContextDescription<'a> {
+        ExecutionContextDescription {
+            id,
+            origin: self.origin_str(),
+            name,
+            unique_id: format!("ctx-{id}"),
+            aux_data: ExecutionContextAuxData {
+                is_default: false,
+                kind: "isolated",
                 frame_id: &self.frame_id,
             },
         }
@@ -210,6 +240,9 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let mut events = Vec::new();
         let result = match CdpMethod::parse(&req.method) {
             Ok(CdpMethod::Browser(m)) => browser::dispatch(m),
+            Ok(CdpMethod::Emulation(m)) => emulation::dispatch(m),
+            Ok(CdpMethod::Log(m)) => log::dispatch(m),
+            Ok(CdpMethod::Network(m)) => network::dispatch(m),
             Ok(CdpMethod::Target(m)) => self.dispatch_target(m, req.params, &mut events).await,
             Ok(CdpMethod::Page(m)) => {
                 self.dispatch_page(m, req.session_id.as_deref(), req.params, &mut events)

@@ -151,6 +151,35 @@ impl Page {
         Ok(self.runtime.eval(source)?)
     }
 
+    pub fn eval_with_object_id(
+        &mut self,
+        source: &str,
+        retain_object: bool,
+    ) -> RuntimeResult<(snowkite_v8::JsValue, Option<u64>)> {
+        Ok(self.runtime.eval_with_object_id(source, retain_object)?)
+    }
+
+    pub fn call_function_on(
+        &mut self,
+        function_declaration: &str,
+        this_object_id: Option<u64>,
+        args: &[snowkite_v8::JsCallArg],
+        await_promise: bool,
+        retain_object: bool,
+    ) -> RuntimeResult<(snowkite_v8::JsValue, Option<u64>)> {
+        Ok(self.runtime.call_function_on(
+            function_declaration,
+            this_object_id,
+            args,
+            await_promise,
+            retain_object,
+        )?)
+    }
+
+    pub fn release_object(&mut self, object_id: u64) {
+        self.runtime.release_object(object_id);
+    }
+
     pub fn eval_to_string(&mut self, source: &str) -> RuntimeResult<String> {
         Ok(self.runtime.eval_to_string(source)?)
     }

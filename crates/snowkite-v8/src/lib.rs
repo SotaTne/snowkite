@@ -17,4 +17,4 @@ pub use fetch::{FetchRequest, FetchResponse};
 pub use isolate::{init_v8, JsRuntime};
 pub use kitesurf_core::{DocScanner, DomHandle};
 pub use snapshot::{create_js_snapshot, DOM_SHIM_SNAPSHOT};
-pub use value::JsValue;
+pub use value::{JsCallArg, JsValue};

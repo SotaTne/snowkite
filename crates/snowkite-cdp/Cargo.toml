@@ -21,9 +21,14 @@ tokio = { version = "1", features = ["macros", "net", "rt", "sync"], optional = 
 url = "2"
 
 [dev-dependencies]
+snowkite-io-std = { path = "../snowkite-io-std" }
 snowkite-state-std = { path = "../snowkite-state-std" }
 tokio = { version = "1", features = ["rt", "macros", "net", "sync", "io-util"] }
 tokio-tungstenite = "0.26"
+
+[[example]]
+name = "cdp_server"
+required-features = ["server"]
 
 [lints]
 workspace = true

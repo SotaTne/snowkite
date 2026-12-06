@@ -1,0 +1,26 @@
+//! Minimal standalone Snowkite CDP server for Playwright / Puppeteer / DevTools.
+//!
+//! Run with:
+//!   cargo run -p snowkite-cdp --features server --example cdp_server
+
+use snowkite_cdp::{CdpConnection, CdpServer};
+use snowkite_io_std::{ReqwestTransport, TokioClock};
+use snowkite_runtime::Browser;
+use snowkite_state_std::MemoryStateProvider;
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let addr = std::env::var("SNOWKITE_CDP_ADDR").unwrap_or_else(|_| "127.0.0.1:9222".to_string());
+    let server = CdpServer::bind(&addr, || {
+        let transport = ReqwestTransport::new().expect("failed to build ReqwestTransport");
+        let browser = Browser::new(MemoryStateProvider::new(), transport);
+        CdpConnection::new(browser, TokioClock::new())
+    })
+    .await?;
+
+    println!("SNOWKITE_CDP_HTTP={}", server.http_url());
+    println!("SNOWKITE_CDP_WS={}", server.ws_url());
+
+    server.serve().await?;
+    Ok(())
+}

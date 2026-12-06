@@ -11,6 +11,7 @@ use crate::protocol::{parse_params, CdpError, CdpEvent, CdpEventName};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetMethod {
     GetTargets,
+    GetTargetInfo,
     CreateTarget,
     AttachToTarget,
     DetachFromTarget,
@@ -23,6 +24,7 @@ impl TargetMethod {
     pub(crate) fn parse(name: &str) -> Option<Self> {
         match name {
             "getTargets" => Some(Self::GetTargets),
+            "getTargetInfo" => Some(Self::GetTargetInfo),
             "createTarget" => Some(Self::CreateTarget),
             "attachToTarget" => Some(Self::AttachToTarget),
             "detachFromTarget" => Some(Self::DetachFromTarget),
@@ -32,6 +34,13 @@ impl TargetMethod {
             _ => None,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetTargetInfoParams {
+    #[serde(default)]
+    target_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +83,10 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
     ) -> Result<Value, CdpError> {
         match method {
             TargetMethod::GetTargets => Ok(self.cmd_target_get_targets()),
+            TargetMethod::GetTargetInfo => {
+                let p: GetTargetInfoParams = parse_params(params)?;
+                Ok(self.cmd_target_get_target_info(p.target_id.as_deref()))
+            }
             TargetMethod::CreateTarget => {
                 let p: CreateTargetParams = parse_params(params)?;
                 self.cmd_target_create(p.url.as_deref(), events).await
@@ -109,6 +122,24 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         }
     }
 
+    fn cmd_target_get_target_info(&self, target_id: Option<&str>) -> Value {
+        if let Some(tid) = target_id {
+            if let Some(target) = self.targets.iter().find(|t| t.target_id == tid) {
+                return json!({ "targetInfo": target.target_info(self.target_attached(tid)) });
+            }
+        }
+        json!({
+            "targetInfo": {
+                "targetId": "browser",
+                "type": "browser",
+                "title": "",
+                "url": "",
+                "attached": true,
+                "canAccessOpener": false,
+            }
+        })
+    }
+
     fn cmd_target_get_targets(&self) -> Value {
         let infos: Vec<_> = self
             .targets
@@ -130,12 +161,14 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let target_id = format!("target-{seq}");
         let entry = TargetEntry {
             target_id: target_id.clone(),
-            frame_id: format!("frame-{seq}"),
+            frame_id: target_id.clone(),
             loader_id: format!("loader-{seq}"),
             context_id: self.alloc_id(),
             page: Some(page),
             page_events_enabled: false,
+            lifecycle_events_enabled: false,
             runtime_events_enabled: false,
+            utility_worlds: Vec::new(),
         };
         if self.discover_targets {
             events.push(CdpEvent::new(

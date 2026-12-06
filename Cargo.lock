@@ -3493,6 +3493,7 @@ dependencies = [
  "serde",
  "serde_json",
  "snowkite-io",
+ "snowkite-io-std",
  "snowkite-runtime",
  "snowkite-state",
  "snowkite-state-std",

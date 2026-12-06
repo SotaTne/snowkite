@@ -10,6 +10,9 @@
 
 mod browser;
 mod connection;
+mod emulation;
+mod log;
+mod network;
 mod page;
 mod protocol;
 mod runtime;
