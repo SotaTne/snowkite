@@ -3,11 +3,10 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use snowkite_io::{Clock, HttpTransport};
-use snowkite_runtime::run_until_idle;
 use snowkite_state::StateProvider;
 
 use crate::connection::CdpConnection;
-use crate::protocol::{parse_params, CdpError, CdpEvent};
+use crate::protocol::{parse_params, CdpError, CdpEvent, CdpEventName};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PageMethod {
@@ -73,18 +72,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
 
         // Drop the previous V8 OwnedIsolate before creating the next one on the same thread.
         self.targets[idx].page = None;
-
-        let mut new_page = self.load_page(url).await?;
-        if url != "about:blank" {
-            run_until_idle(
-                &mut self.browser,
-                &self.clock,
-                &mut new_page,
-                self.event_loop_options,
-            )
-            .await
-            .map_err(|e| CdpError::server(e.to_string()))?;
-        }
+        let new_page = self.load_page(url).await?;
 
         let new_loader_id = format!("loader-{}", self.alloc_id());
         let new_context_id = self.alloc_id();
@@ -98,24 +86,24 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let sid = session_id.map(str::to_owned);
         if target.runtime_events_enabled {
             events.push(CdpEvent::new(
-                "Runtime.executionContextDestroyed",
+                CdpEventName::ExecutionContextDestroyed,
                 json!({ "executionContextId": old_context_id }),
                 sid.clone(),
             ));
             events.push(CdpEvent::new(
-                "Runtime.executionContextCreated",
+                CdpEventName::ExecutionContextCreated,
                 json!({ "context": target.execution_context_info() }),
                 sid.clone(),
             ));
         }
         if target.page_events_enabled {
             events.push(CdpEvent::new(
-                "Page.frameNavigated",
+                CdpEventName::FrameNavigated,
                 json!({ "frame": target.frame_info() }),
                 sid.clone(),
             ));
             events.push(CdpEvent::new(
-                "Page.loadEventFired",
+                CdpEventName::LoadEventFired,
                 json!({ "timestamp": self.clock.now_ms() as f64 / 1000.0 }),
                 sid,
             ));

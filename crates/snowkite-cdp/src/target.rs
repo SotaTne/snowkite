@@ -3,11 +3,10 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use snowkite_io::{Clock, HttpTransport};
-use snowkite_runtime::run_until_idle;
 use snowkite_state::StateProvider;
 
-use crate::connection::{CdpConnection, TargetEntry};
-use crate::protocol::{parse_params, CdpError, CdpEvent};
+use crate::connection::{CdpConnection, TargetEntry, ABOUT_BLANK};
+use crate::protocol::{parse_params, CdpError, CdpEvent, CdpEventName};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetMethod {
@@ -88,7 +87,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
                 let p: DetachParams = parse_params(params)?;
                 if let Some(target_id) = self.sessions.remove(&p.session_id) {
                     events.push(CdpEvent::new(
-                        "Target.detachedFromTarget",
+                        CdpEventName::DetachedFromTarget,
                         json!({ "sessionId": p.session_id, "targetId": target_id }),
                         None,
                     ));
@@ -124,19 +123,8 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         url: Option<&str>,
         events: &mut Vec<CdpEvent>,
     ) -> Result<Value, CdpError> {
-        let raw_url = url.filter(|s| !s.is_empty()).unwrap_or("about:blank");
-
-        let mut page = self.load_page(raw_url).await?;
-        if raw_url != "about:blank" {
-            run_until_idle(
-                &mut self.browser,
-                &self.clock,
-                &mut page,
-                self.event_loop_options,
-            )
-            .await
-            .map_err(|e| CdpError::server(e.to_string()))?;
-        }
+        let raw_url = url.filter(|s| !s.is_empty()).unwrap_or(ABOUT_BLANK);
+        let page = self.load_page(raw_url).await?;
 
         let seq = self.alloc_id();
         let target_id = format!("target-{seq}");
@@ -151,7 +139,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         };
         if self.discover_targets {
             events.push(CdpEvent::new(
-                "Target.targetCreated",
+                CdpEventName::TargetCreated,
                 json!({ "targetInfo": entry.target_info(false) }),
                 None,
             ));
@@ -180,14 +168,14 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         for sid in detached {
             self.sessions.remove(&sid);
             events.push(CdpEvent::new(
-                "Target.detachedFromTarget",
+                CdpEventName::DetachedFromTarget,
                 json!({ "sessionId": sid, "targetId": target_id }),
                 None,
             ));
         }
         if self.discover_targets {
             events.push(CdpEvent::new(
-                "Target.targetDestroyed",
+                CdpEventName::TargetDestroyed,
                 json!({ "targetId": target_id }),
                 None,
             ));
@@ -201,7 +189,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             for target in &self.targets {
                 let attached = self.target_attached(&target.target_id);
                 events.push(CdpEvent::new(
-                    "Target.targetCreated",
+                    CdpEventName::TargetCreated,
                     json!({ "targetInfo": target.target_info(attached) }),
                     None,
                 ));

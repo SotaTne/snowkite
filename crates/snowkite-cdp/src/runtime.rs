@@ -11,7 +11,7 @@ use snowkite_runtime::JsValue;
 use snowkite_state::StateProvider;
 
 use crate::connection::CdpConnection;
-use crate::protocol::{parse_params, CdpError, CdpEvent};
+use crate::protocol::{parse_params, CdpError, CdpEvent, CdpEventName};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimeMethod {
@@ -211,7 +211,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let target = &mut self.targets[idx];
         target.runtime_events_enabled = true;
         events.push(CdpEvent::new(
-            "Runtime.executionContextCreated",
+            CdpEventName::ExecutionContextCreated,
             json!({ "context": target.execution_context_info() }),
             session_id.map(str::to_owned),
         ));

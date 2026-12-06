@@ -14,4 +14,4 @@ mod runtime;
 mod target;
 
 pub use connection::CdpConnection;
-pub use protocol::{CdpError, CdpEvent, CdpOutgoing, CdpRequest, CdpResponse};
+pub use protocol::{CdpError, CdpEvent, CdpEventName, CdpOutgoing, CdpRequest, CdpResponse};

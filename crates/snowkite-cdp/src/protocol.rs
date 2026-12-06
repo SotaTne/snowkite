@@ -90,6 +90,34 @@ impl CdpResponse {
     }
 }
 
+/// Typed CDP event names emitted by Snowkite (prevents raw string typos).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CdpEventName {
+    TargetCreated,
+    TargetDestroyed,
+    AttachedToTarget,
+    DetachedFromTarget,
+    FrameNavigated,
+    LoadEventFired,
+    ExecutionContextCreated,
+    ExecutionContextDestroyed,
+}
+
+impl CdpEventName {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TargetCreated => "Target.targetCreated",
+            Self::TargetDestroyed => "Target.targetDestroyed",
+            Self::AttachedToTarget => "Target.attachedToTarget",
+            Self::DetachedFromTarget => "Target.detachedFromTarget",
+            Self::FrameNavigated => "Page.frameNavigated",
+            Self::LoadEventFired => "Page.loadEventFired",
+            Self::ExecutionContextCreated => "Runtime.executionContextCreated",
+            Self::ExecutionContextDestroyed => "Runtime.executionContextDestroyed",
+        }
+    }
+}
+
 /// Unsolicited CDP event emitted to the client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CdpEvent {
@@ -100,9 +128,9 @@ pub struct CdpEvent {
 }
 
 impl CdpEvent {
-    pub fn new(method: impl Into<String>, params: Value, session_id: Option<String>) -> Self {
+    pub fn new(event: CdpEventName, params: Value, session_id: Option<String>) -> Self {
         Self {
-            method: method.into(),
+            method: event.as_str().to_owned(),
             params,
             session_id,
         }

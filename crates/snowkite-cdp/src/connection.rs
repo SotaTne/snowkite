@@ -5,15 +5,19 @@ use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::json;
 use snowkite_io::{Clock, HttpTransport};
-use snowkite_runtime::{Browser, EventLoopOptions, Page};
+use snowkite_runtime::{run_until_idle, Browser, EventLoopOptions, Page};
 use snowkite_state::StateProvider;
 use url::Url;
 
 use crate::browser::{self, BrowserMethod};
 use crate::page::PageMethod;
-use crate::protocol::{CdpError, CdpEvent, CdpOutgoing, CdpRequest, CdpResponse, PARSE_ERROR};
+use crate::protocol::{
+    CdpError, CdpEvent, CdpEventName, CdpOutgoing, CdpRequest, CdpResponse, PARSE_ERROR,
+};
 use crate::runtime::RuntimeMethod;
 use crate::target::TargetMethod;
+
+pub(crate) const ABOUT_BLANK: &str = "about:blank";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CdpMethod {
@@ -96,7 +100,7 @@ impl TargetEntry {
         self.page
             .as_ref()
             .map(|p| p.url().as_str())
-            .unwrap_or("about:blank")
+            .unwrap_or(ABOUT_BLANK)
     }
 
     fn origin_str(&self) -> String {
@@ -266,7 +270,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             .insert(session_id.clone(), target_id.to_string());
         let info = self.targets[idx].target_info(true);
         events.push(CdpEvent::new(
-            "Target.attachedToTarget",
+            CdpEventName::AttachedToTarget,
             json!({
                 "sessionId": session_id,
                 "targetInfo": info,
@@ -278,20 +282,29 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
     }
 
     pub(crate) async fn load_page(&mut self, raw_url: &str) -> Result<Page, CdpError> {
-        if raw_url == "about:blank" {
-            let blank = Url::parse("about:blank").expect("valid about:blank URL");
-            Page::load_with_state(
+        if raw_url == ABOUT_BLANK {
+            let blank = Url::parse(ABOUT_BLANK).expect("valid about:blank URL");
+            return Page::load_with_state(
                 blank,
                 "<!doctype html><html><body></body></html>",
                 self.browser.state(),
             )
-            .map_err(|e| CdpError::server(e.to_string()))
-        } else {
-            self.browser
-                .goto(raw_url)
-                .await
-                .map_err(|e| CdpError::server(e.to_string()))
+            .map_err(|e| CdpError::server(e.to_string()));
         }
+        let mut page = self
+            .browser
+            .goto(raw_url)
+            .await
+            .map_err(|e| CdpError::server(e.to_string()))?;
+        run_until_idle(
+            &mut self.browser,
+            &self.clock,
+            &mut page,
+            self.event_loop_options,
+        )
+        .await
+        .map_err(|e| CdpError::server(e.to_string()))?;
+        Ok(page)
     }
 }
 
