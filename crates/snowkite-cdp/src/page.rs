@@ -13,6 +13,7 @@ pub(crate) enum PageMethod {
     Enable,
     Disable,
     Navigate,
+    SetDocumentContent,
     GetFrameTree,
     SetLifecycleEventsEnabled,
     AddScriptToEvaluateOnNewDocument,
@@ -25,6 +26,7 @@ impl PageMethod {
             "enable" => Some(Self::Enable),
             "disable" => Some(Self::Disable),
             "navigate" => Some(Self::Navigate),
+            "setDocumentContent" => Some(Self::SetDocumentContent),
             "getFrameTree" => Some(Self::GetFrameTree),
             "setLifecycleEventsEnabled" => Some(Self::SetLifecycleEventsEnabled),
             "addScriptToEvaluateOnNewDocument" => Some(Self::AddScriptToEvaluateOnNewDocument),
@@ -37,6 +39,14 @@ impl PageMethod {
 #[derive(Deserialize)]
 struct NavigateParams {
     url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetDocumentContentParams {
+    #[serde(default)]
+    frame_id: Option<String>,
+    html: String,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +82,16 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             PageMethod::Navigate => {
                 let p: NavigateParams = parse_params(params)?;
                 self.cmd_page_navigate(session_id, &p.url, events).await
+            }
+            PageMethod::SetDocumentContent => {
+                let p: SetDocumentContentParams = parse_params(params)?;
+                self.cmd_page_set_document_content(
+                    session_id,
+                    p.frame_id.as_deref(),
+                    &p.html,
+                    events,
+                )
+                .await
             }
             PageMethod::GetFrameTree => self.cmd_page_get_frame_tree(session_id),
             PageMethod::SetLifecycleEventsEnabled => {
@@ -166,7 +186,50 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         // Drop the previous V8 OwnedIsolate before creating the next one on the same thread.
         self.targets[idx].page = None;
         let new_page = self.load_page(url).await?;
+        let (frame_id, loader_id) =
+            self.replace_target_page(idx, session_id, new_page, true, events);
 
+        Ok(json!({
+            "frameId": frame_id,
+            "loaderId": loader_id,
+        }))
+    }
+
+    async fn cmd_page_set_document_content(
+        &mut self,
+        session_id: Option<&str>,
+        frame_id: Option<&str>,
+        html: &str,
+        events: &mut Vec<CdpEvent>,
+    ) -> Result<Value, CdpError> {
+        let idx = self.resolve_target_idx(session_id)?;
+        if let Some(fid) = frame_id {
+            if self.targets[idx].frame_id != fid {
+                return Err(CdpError::server(format!("unknown frameId `{fid}`")));
+            }
+        }
+        let base_url = self.targets[idx]
+            .page
+            .as_ref()
+            .map(|p| p.url().as_str().to_string())
+            .unwrap_or_else(|| crate::connection::ABOUT_BLANK.to_string());
+
+        // Drop the previous V8 OwnedIsolate before creating the next one on the same thread.
+        self.targets[idx].page = None;
+        let new_page = self.load_html(&base_url, html).await?;
+        self.replace_target_page(idx, session_id, new_page, false, events);
+
+        Ok(json!({}))
+    }
+
+    fn replace_target_page(
+        &mut self,
+        idx: usize,
+        session_id: Option<&str>,
+        new_page: snowkite_runtime::Page,
+        emit_frame_navigated: bool,
+        events: &mut Vec<CdpEvent>,
+    ) -> (String, String) {
         let new_loader_id = format!("loader-{}", self.alloc_id());
         let new_context_id = self.alloc_id();
         let world_names: Vec<String> = self.targets[idx]
@@ -216,13 +279,20 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             }
         }
         if target.page_events_enabled {
-            events.push(CdpEvent::new(
-                CdpEventName::FrameNavigated,
-                json!({ "frame": target.frame_info() }),
-                sid.clone(),
-            ));
+            if emit_frame_navigated {
+                events.push(CdpEvent::new(
+                    CdpEventName::FrameNavigated,
+                    json!({ "frame": target.frame_info() }),
+                    sid.clone(),
+                ));
+            }
             if target.lifecycle_events_enabled {
-                for phase in ["commit", "DOMContentLoaded", "load"] {
+                let phases: &[&str] = if emit_frame_navigated {
+                    &["commit", "DOMContentLoaded", "load"]
+                } else {
+                    &["DOMContentLoaded", "load"]
+                };
+                for phase in phases {
                     events.push(CdpEvent::new(
                         CdpEventName::LifecycleEvent,
                         json!({
@@ -242,10 +312,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             ));
         }
 
-        Ok(json!({
-            "frameId": target.frame_id,
-            "loaderId": new_loader_id,
-        }))
+        (target.frame_id.clone(), new_loader_id)
     }
 
     fn cmd_page_get_frame_tree(&self, session_id: Option<&str>) -> Result<Value, CdpError> {
@@ -255,5 +322,120 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
                 "frame": self.targets[idx].frame_info(),
             }
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::{ready, Ready};
+
+    use serde_json::json;
+    use snowkite_io::{HttpError, HttpRequest, HttpResponse, HttpTransport, StatusCode};
+    use snowkite_io_std::TokioClock;
+    use snowkite_runtime::Browser;
+    use snowkite_state_std::MemoryStateProvider;
+
+    use crate::connection::CdpConnection;
+    use crate::protocol::{CdpOutgoing, CdpRequest};
+
+    struct DummyTransport;
+
+    impl HttpTransport for DummyTransport {
+        type Future<'a>
+            = Ready<Result<HttpResponse, HttpError>>
+        where
+            Self: 'a;
+
+        fn send(&self, _request: HttpRequest) -> Self::Future<'_> {
+            ready(Ok(HttpResponse {
+                status: StatusCode::OK,
+                headers: Vec::new(),
+                set_cookies: Vec::new(),
+                location: None,
+                body: b"ok".to_vec(),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn page_set_document_content_replaces_dom_and_emits_lifecycle() {
+        let browser = Browser::new(MemoryStateProvider::new(), DummyTransport);
+        let mut conn = CdpConnection::new(browser, TokioClock::new());
+
+        let created = conn
+            .handle_request(CdpRequest {
+                id: 1,
+                method: "Target.createTarget".to_string(),
+                params: json!({ "url": "about:blank" }),
+                session_id: None,
+            })
+            .await;
+        let target_id = match created.last() {
+            Some(CdpOutgoing::Response(r)) => r.result.as_ref().unwrap()["targetId"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+            _ => panic!("missing createTarget response"),
+        };
+
+        let attached = conn
+            .handle_request(CdpRequest {
+                id: 2,
+                method: "Target.attachToTarget".to_string(),
+                params: json!({ "targetId": target_id }),
+                session_id: None,
+            })
+            .await;
+        let session_id = match attached.last() {
+            Some(CdpOutgoing::Response(r)) => r.result.as_ref().unwrap()["sessionId"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+            _ => panic!("missing attachToTarget response"),
+        };
+
+        let _ = conn
+            .handle_request(CdpRequest {
+                id: 3,
+                method: "Page.enable".to_string(),
+                params: json!({}),
+                session_id: Some(session_id.clone()),
+            })
+            .await;
+
+        let out = conn
+            .handle_request(CdpRequest {
+                id: 4,
+                method: "Page.setDocumentContent".to_string(),
+                params: json!({
+                    "frameId": target_id,
+                    "html": "<html><head><title>Injected</title></head><body><p id='x'>hi</p></body></html>"
+                }),
+                session_id: Some(session_id.clone()),
+            })
+            .await;
+        assert!(matches!(out.last(), Some(CdpOutgoing::Response(r)) if r.error.is_none()));
+        assert!(out.iter().any(|m| matches!(
+            m,
+            CdpOutgoing::Event(ev) if ev.method == "Page.loadEventFired"
+        )));
+
+        let eval = conn
+            .handle_request(CdpRequest {
+                id: 5,
+                method: "Runtime.evaluate".to_string(),
+                params: json!({
+                    "expression": "document.title + '|' + document.getElementById('x').textContent",
+                    "returnByValue": true
+                }),
+                session_id: Some(session_id),
+            })
+            .await;
+        match eval.last() {
+            Some(CdpOutgoing::Response(r)) => {
+                assert_eq!(r.result.as_ref().unwrap()["result"]["value"], "Injected|hi");
+            }
+            _ => panic!("missing Runtime.evaluate response"),
+        }
     }
 }

@@ -71,13 +71,30 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
     ) -> RuntimeResult<Page> {
         let target = Url::parse(url)?;
         let walk = walk_redirects(target, self.state.cookies_mut(), &self.transport).await?;
-        let mut page = Page::init_with_state(walk.final_url, &walk.body, &self.state)?;
+        self.boot_html(walk.final_url, &walk.body, init_script)
+            .await
+    }
+
+    /// Boot a live [`Page`] from raw `html` associated with `base_url` and execute
+    /// classic `<script>` elements in HTML order.
+    pub async fn load_html(&mut self, base_url: &str, html: &str) -> RuntimeResult<Page> {
+        let target = Url::parse(base_url)?;
+        self.boot_html(target, html, None).await
+    }
+
+    async fn boot_html(
+        &mut self,
+        base_url: Url,
+        html: &str,
+        init_script: Option<&str>,
+    ) -> RuntimeResult<Page> {
+        let mut page = Page::init_with_state(base_url, html, &self.state)?;
 
         if let Some(script) = init_script {
             page.eval_to_string(script)?;
         }
 
-        let scripts = order_for_execution(scan_classic_scripts(&walk.body, page.url()));
+        let scripts = order_for_execution(scan_classic_scripts(html, page.url()));
         for script in scripts {
             match script.source {
                 ScriptSource::Inline(code) => {
