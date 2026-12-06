@@ -1,4 +1,4 @@
-import type { EditingEngine } from "../../../vendor/dom-shim/src/editing/implementation.ts";
+import type { EditingEngine } from "@kitesurf/dom-shim/editing/implementation.ts";
 
 export function createEditingEngine(): EditingEngine {
   return {
