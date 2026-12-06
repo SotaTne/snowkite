@@ -157,7 +157,7 @@ where
     })
 }
 
-fn is_redirect_status(status: StatusCode) -> bool {
+pub(crate) fn is_redirect_status(status: StatusCode) -> bool {
     matches!(
         status,
         StatusCode::MOVED_PERMANENTLY

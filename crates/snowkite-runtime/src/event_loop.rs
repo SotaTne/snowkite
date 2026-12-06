@@ -13,7 +13,7 @@ use snowkite_v8::{FetchRequest, FetchResponse};
 use tokio::time::Instant;
 use url::Url;
 
-use crate::browser::{Browser, MAX_REDIRECT_HOPS};
+use crate::browser::{is_redirect_status, Browser, MAX_REDIRECT_HOPS};
 use crate::cookies::{apply_set_cookie_header, cookie_header_for_url};
 use crate::error::RuntimeResult;
 use crate::page::Page;
@@ -391,17 +391,6 @@ where
     *fetches_settled += 1;
     *total_turns += 1;
     Ok(())
-}
-
-fn is_redirect_status(status: StatusCode) -> bool {
-    matches!(
-        status,
-        StatusCode::MOVED_PERMANENTLY
-            | StatusCode::FOUND
-            | StatusCode::SEE_OTHER
-            | StatusCode::TEMPORARY_REDIRECT
-            | StatusCode::PERMANENT_REDIRECT
-    )
 }
 
 async fn send_fetch_hop(
