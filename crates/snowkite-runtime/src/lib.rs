@@ -9,9 +9,11 @@
 mod browser;
 pub mod cookies;
 mod error;
+pub mod event_loop;
 mod page;
 mod scripts;
 
 pub use browser::Browser;
 pub use error::{RuntimeError, RuntimeResult};
+pub use event_loop::{run_until_idle, EventLoopOptions, EventLoopReport};
 pub use page::Page;
