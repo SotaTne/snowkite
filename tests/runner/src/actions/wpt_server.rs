@@ -1,17 +1,16 @@
 //! Local `wpt serve` HTTP server lifecycle (localhost-bound, no `/etc/hosts` edits required).
 
-use std::fs::{self, File};
+use std::fs;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use snowkite_io::{HttpRequest, HttpTransport};
 use snowkite_io_std::ReqwestTransport;
-use tokio::process::{Child, Command as AsyncCommand};
+use tokio::process::Child;
 use tokio::time::sleep;
 use url::Url;
 
-use crate::actions::fs as xfs;
+use crate::actions::{fs as xfs, python};
 
 const DEFAULT_BASE_URL: &str = "http://localhost:8000";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -55,22 +54,12 @@ impl WptServer {
             .map_err(|e| format!("failed to write {}: {e}", config_path.display()))?;
 
         let log_path = work_dir.join("wpt-serve.log");
-        let stdout_log = File::create(&log_path)
-            .map_err(|e| format!("failed to create {}: {e}", log_path.display()))?;
-        let stderr_log = stdout_log
-            .try_clone()
-            .map_err(|e| format!("failed to clone log handle: {e}"))?;
-
-        let mut child = AsyncCommand::new("python3")
-            .current_dir(wpt_dir)
-            .args(["wpt", "serve", "--no-h2", "--config"])
-            .arg(&config_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout_log))
-            .stderr(Stdio::from(stderr_log))
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("failed to start `python3 wpt serve`: {e}"))?;
+        let config_str = config_path.to_string_lossy();
+        let mut child = python::spawn_python_logged(
+            wpt_dir,
+            &["wpt", "serve", "--no-h2", "--config", &config_str],
+            &log_path,
+        )?;
 
         let transport =
             ReqwestTransport::new().map_err(|e| format!("failed to build HTTP client: {e}"))?;
