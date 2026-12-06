@@ -3345,15 +3345,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "snowkite-io"
+version = "0.1.0"
+dependencies = [
+ "url",
+]
+
+[[package]]
+name = "snowkite-io-std"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "snowkite-io",
+ "tokio",
+]
+
+[[package]]
 name = "snowkite-runtime"
 version = "0.1.0"
 dependencies = [
  "cookie",
  "cookie_store",
  "futures-util",
- "reqwest",
  "serde",
  "serde_json",
+ "snowkite-io",
+ "snowkite-io-std",
  "snowkite-state",
  "snowkite-state-std",
  "snowkite-v8",

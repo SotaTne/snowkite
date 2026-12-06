@@ -1,8 +1,9 @@
-//! Native browser runtime for Snowkite.
+//! Runtime-agnostic native browser core for Snowkite.
 //!
-//! Coordinates HTTP navigation (`reqwest`), RFC 6265 cookie policy over a
-//! caller-supplied [`snowkite_state::StateProvider`], `dom-shim` V8 Startup
-//! Snapshot boot, and classic `<script>` execution.
+//! Coordinates HTTP navigation over [`snowkite_io::HttpTransport`], RFC 6265
+//! cookie policy over [`snowkite_state::StateProvider`], `dom-shim` V8 Startup
+//! Snapshot boot, classic `<script>` execution, and the [`snowkite_io::Clock`]-driven
+//! async event loop.
 
 #![forbid(unsafe_code)]
 

@@ -1,10 +1,7 @@
-//! High-level [`Browser`] driving HTTP navigation, cookie state, and [`Page`] creation.
+//! High-level [`Browser`] driving HTTP navigation, cookie state, and [`Page`] creation
+//! over pluggable [`StateProvider`] and [`HttpTransport`] implementations.
 
-use std::future::Future;
-
-use reqwest::header::{COOKIE, LOCATION, SET_COOKIE};
-use reqwest::redirect::Policy;
-use reqwest::StatusCode;
+use snowkite_io::{HttpRequest, HttpTransport};
 use snowkite_state::{CookieStore, StateProvider};
 use url::Url;
 
@@ -16,38 +13,31 @@ use crate::scripts::{order_for_execution, scan_classic_scripts, ScriptSource};
 /// Matches WHATWG Fetch and Kitesurf's `MAX_REDIRECT_HOPS`.
 pub const MAX_REDIRECT_HOPS: usize = 20;
 
-/// Single-hop HTTP response consumed by [`walk_redirects`].
-pub(crate) struct HopResponse {
-    pub status: StatusCode,
-    pub location: Option<String>,
-    pub set_cookies: Vec<String>,
-    pub body: String,
-}
-
 /// Final outcome of [`walk_redirects`].
 pub(crate) struct WalkResult {
     pub final_url: Url,
-    pub status: StatusCode,
+    pub status: u16,
     pub body: String,
     #[allow(dead_code)]
     pub hops: usize,
 }
 
-/// Stateless-core browser session parameterized by any [`StateProvider`].
-pub struct Browser<S: StateProvider> {
-    client: reqwest::Client,
-    state: S,
+impl WalkResult {
+    pub(crate) fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
 }
 
-impl<S: StateProvider> Browser<S> {
-    /// Create a new browser using `state` for persistence.
-    pub fn new(state: S) -> RuntimeResult<Self> {
-        // Handle redirects manually so each hop applies cookie policy via `StateProvider`.
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .user_agent("Snowkite/0.1")
-            .build()?;
-        Ok(Self { client, state })
+/// Stateless-core browser session parameterized by any [`StateProvider`] and [`HttpTransport`].
+pub struct Browser<S: StateProvider, T: HttpTransport> {
+    state: S,
+    transport: T,
+}
+
+impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
+    /// Create a new browser using `state` for persistence and `transport` for HTTP I/O.
+    pub fn new(state: S, transport: T) -> Self {
+        Self { state, transport }
     }
 
     pub fn state(&self) -> &S {
@@ -58,34 +48,19 @@ impl<S: StateProvider> Browser<S> {
         &mut self.state
     }
 
-    pub(crate) fn client(&self) -> &reqwest::Client {
-        &self.client
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    pub(crate) fn split_mut(&mut self) -> (&mut S, &T) {
+        (&mut self.state, &self.transport)
     }
 
     /// Navigate to `url`, following redirects while syncing cookies via `self.state`,
-    /// then boot a live [`Page`].
+    /// then boot a live [`Page`] and execute classic `<script>` elements in HTML order.
     pub async fn goto(&mut self, url: &str) -> RuntimeResult<Page> {
-        let client = self.client.clone();
-        self.goto_with(url, move |hop_url, cookie_hdr| {
-            let client = client.clone();
-            async move { send_reqwest(&client, hop_url, cookie_hdr).await }
-        })
-        .await
-    }
-
-    /// Core navigation pipeline parameterized by a single-hop `fetch_hop` closure
-    /// (mirrors Kitesurf's `walkRedirects({ fetchHop })` design for zero-I/O testing).
-    pub(crate) async fn goto_with<F, Fut>(
-        &mut self,
-        url: &str,
-        mut fetch_hop: F,
-    ) -> RuntimeResult<Page>
-    where
-        F: FnMut(Url, Option<String>) -> Fut,
-        Fut: Future<Output = RuntimeResult<HopResponse>>,
-    {
         let target = Url::parse(url)?;
-        let walk = walk_redirects(target, self.state.cookies_mut(), &mut fetch_hop).await?;
+        let walk = walk_redirects(target, self.state.cookies_mut(), &self.transport).await?;
         let mut page = Page::init_with_state(walk.final_url, &walk.body, &self.state)?;
 
         let scripts = order_for_execution(scan_classic_scripts(&walk.body, page.url()));
@@ -96,9 +71,9 @@ impl<S: StateProvider> Browser<S> {
                 }
                 ScriptSource::External(script_url) => {
                     let fetched =
-                        walk_redirects(script_url, self.state.cookies_mut(), &mut fetch_hop)
+                        walk_redirects(script_url, self.state.cookies_mut(), &self.transport)
                             .await?;
-                    if fetched.status.is_success() && !fetched.body.trim().is_empty() {
+                    if fetched.is_success() && !fetched.body.trim().is_empty() {
                         page.refresh_cookie_string(&self.state)?;
                         page.eval_to_string(&fetched.body)?;
                     }
@@ -113,24 +88,22 @@ impl<S: StateProvider> Browser<S> {
 
 /// Follow HTTP redirects (`301/302/303/307/308`) up to [`MAX_REDIRECT_HOPS`],
 /// attaching `Cookie` headers and recording `Set-Cookie` headers on every hop.
-pub(crate) async fn walk_redirects<F, Fut>(
+pub(crate) async fn walk_redirects<T: HttpTransport>(
     mut current: Url,
     cookies: &mut dyn CookieStore,
-    mut fetch_hop: F,
-) -> RuntimeResult<WalkResult>
-where
-    F: FnMut(Url, Option<String>) -> Fut,
-    Fut: Future<Output = RuntimeResult<HopResponse>>,
-{
+    transport: &T,
+) -> RuntimeResult<WalkResult> {
     for hops in 0..=MAX_REDIRECT_HOPS {
         let cookie_hdr = cookie_header_for_url(cookies, &current)?;
-        let resp = fetch_hop(current.clone(), cookie_hdr).await?;
+        let resp = transport
+            .send(HttpRequest::get(current.clone(), cookie_hdr))
+            .await?;
 
         for raw in &resp.set_cookies {
             apply_set_cookie_header(cookies, raw, &current)?;
         }
 
-        if is_redirect_status(resp.status) {
+        if resp.is_redirect() {
             if let Some(loc) = resp.location.as_deref() {
                 if hops == MAX_REDIRECT_HOPS {
                     return Err(RuntimeError::TooManyRedirects {
@@ -146,7 +119,7 @@ where
         return Ok(WalkResult {
             final_url: current,
             status: resp.status,
-            body: resp.body,
+            body: resp.text_lossy(),
             hops,
         });
     }
@@ -157,104 +130,93 @@ where
     })
 }
 
-pub(crate) fn is_redirect_status(status: StatusCode) -> bool {
-    matches!(
-        status,
-        StatusCode::MOVED_PERMANENTLY
-            | StatusCode::FOUND
-            | StatusCode::SEE_OTHER
-            | StatusCode::TEMPORARY_REDIRECT
-            | StatusCode::PERMANENT_REDIRECT
-    )
-}
-
-async fn send_reqwest(
-    client: &reqwest::Client,
-    url: Url,
-    cookie_hdr: Option<String>,
-) -> RuntimeResult<HopResponse> {
-    let mut req = client.get(url);
-    if let Some(hdr) = cookie_hdr {
-        req = req.header(COOKIE, hdr);
-    }
-
-    let resp = req.send().await?;
-    let status = resp.status();
-    let location = resp
-        .headers()
-        .get(LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    let set_cookies = resp
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok().map(str::to_owned))
-        .collect();
-    let body = resp.text().await?;
-
-    Ok(HopResponse {
-        status,
-        location,
-        set_cookies,
-        body,
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::future::{ready, Ready};
+    use std::sync::{Arc, Mutex};
+
+    use snowkite_io::{HttpError, HttpResponse};
     use snowkite_state_std::MemoryStateProvider;
+
+    use super::*;
+
+    struct SyncMockTransport<F>(F);
+
+    impl<F> HttpTransport for SyncMockTransport<F>
+    where
+        F: Fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    {
+        type Future<'a>
+            = Ready<Result<HttpResponse, HttpError>>
+        where
+            Self: 'a;
+
+        fn send(&self, request: HttpRequest) -> Self::Future<'_> {
+            ready((self.0)(request))
+        }
+    }
+
+    fn text_response(
+        status: u16,
+        location: Option<&str>,
+        set_cookies: Vec<&str>,
+        body: &str,
+    ) -> HttpResponse {
+        HttpResponse {
+            status,
+            status_text: String::new(),
+            headers: Vec::new(),
+            set_cookies: set_cookies.into_iter().map(str::to_owned).collect(),
+            location: location.map(str::to_owned),
+            body: body.as_bytes().to_vec(),
+        }
+    }
 
     #[tokio::test]
     async fn browser_goto_follows_redirect_persists_cookies_and_runs_inline_scripts() {
-        let mut seen = Vec::new();
-        let mut browser = Browser::new(MemoryStateProvider::new()).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen);
 
-        let mut page = browser
-            .goto_with("https://a.test/login", |url, cookie_hdr| {
-                seen.push((url.to_string(), cookie_hdr.clone()));
-                let resp = if url.path() == "/login" {
-                    HopResponse {
-                        status: StatusCode::FOUND,
-                        location: Some("/dashboard".to_string()),
-                        set_cookies: vec![
-                            "sid=secret123; Path=/; HttpOnly".to_string(),
-                            "theme=dark; Path=/".to_string(),
-                        ],
-                        body: String::new(),
-                    }
-                } else {
-                    let seen_cookie = cookie_hdr.unwrap_or_default();
-                    HopResponse {
-                        status: StatusCode::OK,
-                        location: None,
-                        set_cookies: Vec::new(),
-                        body: format!(
-                            concat!(
-                                "<!doctype html><html><head><title>Dashboard</title></head>",
-                                "<body>",
-                                "<div id=\"server-cookie\">{seen_cookie}</div>",
-                                "<div id=\"greeting\">initial</div>",
-                                "<script>",
-                                "const g = document.getElementById('greeting');",
-                                "g.textContent = 'js:' + document.cookie;",
-                                "</script>",
-                                "</body></html>",
-                            ),
-                            seen_cookie = seen_cookie
-                        ),
-                    }
-                };
-                async move { Ok(resp) }
-            })
-            .await
-            .unwrap();
+        let transport = SyncMockTransport(move |req: HttpRequest| {
+            seen_clone
+                .lock()
+                .unwrap()
+                .push((req.url.to_string(), req.cookie_header.clone()));
+            if req.url.path() == "/login" {
+                Ok(text_response(
+                    302,
+                    Some("/dashboard"),
+                    vec!["sid=secret123; Path=/; HttpOnly", "theme=dark; Path=/"],
+                    "",
+                ))
+            } else {
+                let seen_cookie = req.cookie_header.unwrap_or_default();
+                let html = format!(
+                    concat!(
+                        "<!doctype html><html><head><title>Dashboard</title></head>",
+                        "<body>",
+                        "<div id=\"server-cookie\">{seen_cookie}</div>",
+                        "<div id=\"greeting\">initial</div>",
+                        "<script>",
+                        "const g = document.getElementById('greeting');",
+                        "g.textContent = 'js:' + document.cookie;",
+                        "</script>",
+                        "</body></html>",
+                    ),
+                    seen_cookie = seen_cookie
+                );
+                Ok(text_response(200, None, vec![], &html))
+            }
+        });
 
-        assert_eq!(seen.len(), 2);
-        assert_eq!(seen[0].0, "https://a.test/login");
-        assert_eq!(seen[0].1, None);
-        assert_eq!(seen[1].0, "https://a.test/dashboard");
+        let mut browser = Browser::new(MemoryStateProvider::new(), transport);
+        let mut page = browser.goto("https://a.test/login").await.unwrap();
+
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].0, "https://a.test/login");
+        assert_eq!(recorded[0].1, None);
+        assert_eq!(recorded[1].0, "https://a.test/dashboard");
 
         assert_eq!(page.url().as_str(), "https://a.test/dashboard");
         assert_eq!(page.title(), "Dashboard");
@@ -282,17 +244,11 @@ mod tests {
     #[tokio::test]
     async fn walk_redirects_enforces_max_redirect_hops() {
         let mut state = MemoryStateProvider::new();
+        let transport = SyncMockTransport(|_| Ok(text_response(302, Some("/loop"), vec![], "")));
         let err = walk_redirects(
             Url::parse("https://a.test/loop").unwrap(),
             state.cookies_mut(),
-            |_, _| async {
-                Ok(HopResponse {
-                    status: StatusCode::FOUND,
-                    location: Some("/loop".to_string()),
-                    set_cookies: Vec::new(),
-                    body: String::new(),
-                })
-            },
+            &transport,
         )
         .await
         .err()
@@ -309,49 +265,41 @@ mod tests {
 
     #[tokio::test]
     async fn browser_persists_js_cookie_and_storage_writes_across_navigations() {
-        let mut browser = Browser::new(MemoryStateProvider::new()).unwrap();
+        let received_cookie: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let received_clone = Arc::clone(&received_cookie);
 
-        // Navigation 1: server sets HttpOnly `sid`; JS writes `js_tok`, attempts to
-        // overwrite `sid` (must be ignored), and writes localStorage / sessionStorage.
-        let _page1 = browser
-            .goto_with("https://a.test/start", |_, _| async {
-                Ok(HopResponse {
-                    status: StatusCode::OK,
-                    location: None,
-                    set_cookies: vec!["sid=server; Path=/; HttpOnly".to_string()],
-                    body: concat!(
+        let transport = SyncMockTransport(move |req: HttpRequest| {
+            if req.url.path() == "/start" {
+                Ok(text_response(
+                    200,
+                    None,
+                    vec!["sid=server; Path=/; HttpOnly"],
+                    concat!(
                         "<!doctype html><html><body><script>",
                         "document.cookie = 'js_tok=abc; Path=/';",
                         "document.cookie = 'sid=hacked; Path=/';",
                         "localStorage.setItem('user', 'alice');",
                         "sessionStorage.setItem('tab', '42');",
                         "</script></body></html>",
-                    )
-                    .to_string(),
-                })
-            })
-            .await
-            .unwrap();
+                    ),
+                ))
+            } else {
+                *received_clone.lock().unwrap() = req.cookie_header;
+                Ok(text_response(
+                    200,
+                    None,
+                    vec![],
+                    "<!doctype html><html><body>next</body></html>",
+                ))
+            }
+        });
 
-        // Navigation 2: verify HTTP Cookie header and seeded Web Storage.
-        let mut received_cookie = None;
-        let mut page2 = browser
-            .goto_with("https://a.test/next", |_, cookie_hdr| {
-                received_cookie = cookie_hdr;
-                async {
-                    Ok(HopResponse {
-                        status: StatusCode::OK,
-                        location: None,
-                        set_cookies: Vec::new(),
-                        body: "<!doctype html><html><body>next</body></html>".to_string(),
-                    })
-                }
-            })
-            .await
-            .unwrap();
+        let mut browser = Browser::new(MemoryStateProvider::new(), transport);
+        let _page1 = browser.goto("https://a.test/start").await.unwrap();
+        let mut page2 = browser.goto("https://a.test/next").await.unwrap();
 
         assert_eq!(
-            received_cookie.as_deref(),
+            received_cookie.lock().unwrap().as_deref(),
             Some("js_tok=abc; sid=server"),
             "JS cookie must be sent and HttpOnly sid must remain intact"
         );
@@ -367,83 +315,79 @@ mod tests {
 
     #[tokio::test]
     async fn browser_loads_external_inline_and_defer_scripts_in_html_order() {
-        let mut browser = Browser::new(MemoryStateProvider::new()).unwrap();
-        let mut script_cookies = Vec::new();
+        let script_cookies = Arc::new(Mutex::new(Vec::new()));
+        let cookies_clone = Arc::clone(&script_cookies);
 
-        let mut page = browser
-            .goto_with("https://a.test/app/index.html", |url, cookie_hdr| {
-                if url.path().ends_with(".js") {
-                    script_cookies.push((url.to_string(), cookie_hdr.clone()));
+        let transport = SyncMockTransport(move |req: HttpRequest| {
+            if req.url.path().ends_with(".js") {
+                cookies_clone
+                    .lock()
+                    .unwrap()
+                    .push((req.url.to_string(), req.cookie_header.clone()));
+            }
+            let resp = match req.url.as_str() {
+                "https://a.test/app/index.html" => text_response(
+                    200,
+                    None,
+                    vec!["session=ok; Path=/"],
+                    concat!(
+                        "<!doctype html><html><head>",
+                        "<base href=\"https://a.test/static/\">",
+                        "<script>globalThis.log = ['inline-1'];</script>",
+                        "<script defer src=\"defer-1.js\"></script>",
+                        "<script src=\"old-lib.js\"></script>",
+                        "<script src=\"missing.js\"></script>",
+                        "<script type=\"module\" src=\"mod.js\"></script>",
+                        "</head><body>",
+                        "<script>globalThis.log.push('inline-2');</script>",
+                        "<script defer src=\"defer-2.js\"></script>",
+                        "</body></html>",
+                    ),
+                ),
+                "https://a.test/static/old-lib.js" => text_response(
+                    302,
+                    Some("/static/lib.js"),
+                    vec!["from_script=1; Path=/"],
+                    "",
+                ),
+                "https://a.test/static/lib.js" => text_response(
+                    200,
+                    None,
+                    vec![],
+                    "globalThis.log.push('ext-lib:' + document.cookie);",
+                ),
+                "https://a.test/static/missing.js" => text_response(
+                    404,
+                    None,
+                    vec![],
+                    "throw new Error('404 body must not execute');",
+                ),
+                "https://a.test/static/defer-1.js" => {
+                    text_response(200, None, vec![], "globalThis.log.push('defer-1');")
                 }
-                let resp = match url.as_str() {
-                    "https://a.test/app/index.html" => HopResponse {
-                        status: StatusCode::OK,
-                        location: None,
-                        set_cookies: vec!["session=ok; Path=/".to_string()],
-                        body: concat!(
-                            "<!doctype html><html><head>",
-                            "<base href=\"https://a.test/static/\">",
-                            "<script>globalThis.log = ['inline-1'];</script>",
-                            "<script defer src=\"defer-1.js\"></script>",
-                            "<script src=\"old-lib.js\"></script>",
-                            "<script src=\"missing.js\"></script>",
-                            "<script type=\"module\" src=\"mod.js\"></script>",
-                            "</head><body>",
-                            "<script>globalThis.log.push('inline-2');</script>",
-                            "<script defer src=\"defer-2.js\"></script>",
-                            "</body></html>",
-                        )
-                        .to_string(),
-                    },
-                    "https://a.test/static/old-lib.js" => HopResponse {
-                        status: StatusCode::FOUND,
-                        location: Some("/static/lib.js".to_string()),
-                        set_cookies: vec!["from_script=1; Path=/".to_string()],
-                        body: String::new(),
-                    },
-                    "https://a.test/static/lib.js" => HopResponse {
-                        status: StatusCode::OK,
-                        location: None,
-                        set_cookies: Vec::new(),
-                        body: "globalThis.log.push('ext-lib:' + document.cookie);".to_string(),
-                    },
-                    "https://a.test/static/missing.js" => HopResponse {
-                        status: StatusCode::NOT_FOUND,
-                        location: None,
-                        set_cookies: Vec::new(),
-                        body: "throw new Error('404 body must not execute');".to_string(),
-                    },
-                    "https://a.test/static/defer-1.js" => HopResponse {
-                        status: StatusCode::OK,
-                        location: None,
-                        set_cookies: Vec::new(),
-                        body: "globalThis.log.push('defer-1');".to_string(),
-                    },
-                    "https://a.test/static/defer-2.js" => HopResponse {
-                        status: StatusCode::OK,
-                        location: None,
-                        set_cookies: Vec::new(),
-                        body: "globalThis.log.push('defer-2');".to_string(),
-                    },
-                    other => panic!("unexpected URL fetched: {other}"),
-                };
-                async move { Ok(resp) }
-            })
-            .await
-            .unwrap();
+                "https://a.test/static/defer-2.js" => {
+                    text_response(200, None, vec![], "globalThis.log.push('defer-2');")
+                }
+                other => panic!("unexpected URL fetched: {other}"),
+            };
+            Ok(resp)
+        });
+
+        let mut browser = Browser::new(MemoryStateProvider::new(), transport);
+        let mut page = browser.goto("https://a.test/app/index.html").await.unwrap();
 
         assert_eq!(
             page.eval_to_string("globalThis.log.join('|')").unwrap(),
             "inline-1|ext-lib:from_script=1; session=ok|inline-2|defer-1|defer-2"
         );
-        // Verify cookies were sent to external script requests and `mod.js` was never fetched.
+        let recorded = script_cookies.lock().unwrap();
         assert_eq!(
-            script_cookies[0],
+            recorded[0],
             (
                 "https://a.test/static/old-lib.js".to_string(),
                 Some("session=ok".to_string())
             )
         );
-        assert!(script_cookies.iter().all(|(u, _)| !u.ends_with("mod.js")));
+        assert!(recorded.iter().all(|(u, _)| !u.ends_with("mod.js")));
     }
 }
