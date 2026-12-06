@@ -3,8 +3,8 @@
 //! Structured identically to Kitesurf's `cdp/` layout (`connection` + one
 //! module per CDP domain), with zero WebSocket or runtime coupling by default
 //! so every CDP flow can be tested in-memory over pluggable `HttpTransport`
-//! and `Clock`. Enable the `server` feature for the `tokio-tungstenite`
-//! WebSocket + `/json/version` discovery server.
+//! and `Clock`. Enable the `server` feature for the `axum`-backed WebSocket
+//! and `/json/version` discovery server.
 
 #![forbid(unsafe_code)]
 
@@ -20,4 +20,4 @@ mod target;
 pub use connection::CdpConnection;
 pub use protocol::{CdpError, CdpEvent, CdpEventName, CdpOutgoing, CdpRequest, CdpResponse};
 #[cfg(feature = "server")]
-pub use server::CdpServer;
+pub use server::{cdp_router, CdpServer};

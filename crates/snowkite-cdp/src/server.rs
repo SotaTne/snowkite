@@ -1,26 +1,29 @@
-//! Optional `tokio-tungstenite` WebSocket + HTTP `/json/version` discovery server
+//! Optional `axum`-backed WebSocket + HTTP `/json/version` discovery server
 //! exposing [`CdpConnection`] to external clients such as Playwright and Puppeteer.
 
 use std::future::Future;
 use std::io;
-use std::marker::PhantomData;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use snowkite_io::{Clock, HttpTransport};
 use snowkite_state::StateProvider;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::tungstenite::Message;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 
 use crate::connection::CdpConnection;
 
 const BROWSER_WS_PATH: &str = "/devtools/browser/snowkite";
 
 #[derive(Debug, Serialize)]
-struct DiscoveryVersion<'a> {
+struct DiscoveryVersion {
     #[serde(rename = "Browser")]
     browser: &'static str,
     #[serde(rename = "Protocol-Version")]
@@ -30,42 +33,76 @@ struct DiscoveryVersion<'a> {
     #[serde(rename = "V8-Version")]
     v8_version: &'static str,
     #[serde(rename = "webSocketDebuggerUrl")]
-    web_socket_debugger_url: &'a str,
+    web_socket_debugger_url: String,
 }
 
-type ConnectionFactoryMarker<S, T, C> = PhantomData<fn() -> CdpConnection<S, T, C>>;
+type WorkerChannels = (
+    mpsc::UnboundedSender<String>,
+    mpsc::UnboundedReceiver<String>,
+);
+type SpawnWorkerFn = Arc<dyn Fn() -> WorkerChannels + Send + Sync>;
 
-/// CDP WebSocket + HTTP discovery server.
-///
-/// Each accepted WebSocket connection runs its own [`CdpConnection`] on a
-/// dedicated OS thread with a single-threaded Tokio runtime, keeping `!Send`
-/// V8 `OwnedIsolate` handles strictly thread-local with zero `unsafe`.
-pub struct CdpServer<F, S: StateProvider, T: HttpTransport, C: Clock> {
-    listener: TcpListener,
-    local_addr: SocketAddr,
-    make_connection: Arc<F>,
-    _marker: ConnectionFactoryMarker<S, T, C>,
+#[derive(Clone)]
+struct ServerState {
+    ws_url: String,
+    spawn_worker: SpawnWorkerFn,
 }
 
-impl<F, S, T, C> CdpServer<F, S, T, C>
+/// Build an embeddable `axum::Router` serving CDP discovery (`/json/version`,
+/// `/json/list`, `/json`) and the browser WebSocket endpoint.
+pub fn cdp_router<F, S, T, C>(ws_url: impl Into<String>, make_connection: F) -> Router
 where
     F: Fn() -> CdpConnection<S, T, C> + Send + Sync + 'static,
     S: StateProvider + 'static,
     T: HttpTransport + 'static,
     C: Clock + 'static,
 {
+    let state = ServerState {
+        ws_url: ws_url.into(),
+        spawn_worker: make_worker_spawner(make_connection),
+    };
+    Router::new()
+        .route("/json/version", get(get_version))
+        .route("/json/list", get(|| async { Json([(); 0]) }))
+        .route("/json", get(|| async { Json([(); 0]) }))
+        .route(BROWSER_WS_PATH, get(ws_upgrade))
+        .with_state(state)
+}
+
+/// Standalone `axum`-backed CDP WebSocket + HTTP discovery server.
+///
+/// Each accepted WebSocket connection spawns a dedicated OS thread hosting its
+/// own [`CdpConnection`] on a single-threaded Tokio runtime, bridged via
+/// `mpsc` channels so `!Send` V8 `OwnedIsolate` handles stay strictly
+/// thread-local with zero `unsafe`.
+pub struct CdpServer {
+    listener: TcpListener,
+    local_addr: SocketAddr,
+    ws_url: String,
+    router: Router,
+}
+
+impl CdpServer {
     /// Bind a new CDP server to `addr` (pass `"127.0.0.1:0"` for an ephemeral port).
-    pub async fn bind(
+    pub async fn bind<F, S, T, C>(
         addr: impl tokio::net::ToSocketAddrs,
         make_connection: F,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Self>
+    where
+        F: Fn() -> CdpConnection<S, T, C> + Send + Sync + 'static,
+        S: StateProvider + 'static,
+        T: HttpTransport + 'static,
+        C: Clock + 'static,
+    {
         let listener = TcpListener::bind(addr).await?;
         let local_addr = listener.local_addr()?;
+        let ws_url = format!("ws://{local_addr}{BROWSER_WS_PATH}");
+        let router = cdp_router(ws_url.clone(), make_connection);
         Ok(Self {
             listener,
             local_addr,
-            make_connection: Arc::new(make_connection),
-            _marker: PhantomData,
+            ws_url,
+            router,
         })
     }
 
@@ -77,57 +114,43 @@ where
         format!("http://{}", self.local_addr)
     }
 
-    pub fn ws_url(&self) -> String {
-        format!("ws://{}{BROWSER_WS_PATH}", self.local_addr)
+    pub fn ws_url(&self) -> &str {
+        &self.ws_url
+    }
+
+    pub fn router(&self) -> Router {
+        self.router.clone()
     }
 
     /// Accept incoming HTTP discovery and WebSocket connections indefinitely.
     pub async fn serve(self) -> io::Result<()> {
-        self.serve_until(std::future::pending()).await
+        axum::serve(self.listener, self.router).await
     }
 
     /// Accept incoming connections until `shutdown` resolves.
-    pub async fn serve_until(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
-        let ws_url = self.ws_url();
-        tokio::pin!(shutdown);
-
-        loop {
-            tokio::select! {
-                _ = &mut shutdown => return Ok(()),
-                accepted = self.listener.accept() => {
-                    let (stream, _peer) = accepted?;
-                    let ws_url = ws_url.clone();
-                    let factory = Arc::clone(&self.make_connection);
-                    tokio::spawn(async move {
-                        let _ = handle_tcp_stream(stream, &ws_url, factory).await;
-                    });
-                }
-            }
-        }
+    pub async fn serve_until(
+        self,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> io::Result<()> {
+        axum::serve(self.listener, self.router)
+            .with_graceful_shutdown(shutdown)
+            .await
     }
 }
 
-async fn handle_tcp_stream<F, S, T, C>(
-    mut stream: TcpStream,
-    ws_url: &str,
-    factory: Arc<F>,
-) -> io::Result<()>
+fn make_worker_spawner<F, S, T, C>(make_connection: F) -> SpawnWorkerFn
 where
     F: Fn() -> CdpConnection<S, T, C> + Send + Sync + 'static,
     S: StateProvider + 'static,
     T: HttpTransport + 'static,
     C: Clock + 'static,
 {
-    let mut peek_buf = [0u8; 4096];
-    let n = stream.peek(&mut peek_buf).await?;
-    if n == 0 {
-        return Ok(());
-    }
-    let head = String::from_utf8_lossy(&peek_buf[..n]);
+    let factory = Arc::new(make_connection);
+    Arc::new(move || {
+        let (in_tx, mut in_rx) = mpsc::unbounded_channel::<String>();
+        let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
+        let factory = Arc::clone(&factory);
 
-    if is_websocket_upgrade(&head) {
-        let std_stream = stream.into_std()?;
-        std_stream.set_nonblocking(true)?;
         std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -136,86 +159,60 @@ where
                 return;
             };
             rt.block_on(async move {
-                let Ok(stream) = TcpStream::from_std(std_stream) else {
-                    return;
-                };
-                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
-                    return;
-                };
                 let mut cdp = factory();
-                while let Some(Ok(msg)) = ws.next().await {
-                    match msg {
-                        Message::Text(text) => {
-                            let outgoing = cdp.handle_raw(&text).await;
-                            for frame in outgoing {
-                                if ws
-                                    .send(Message::Text(frame.to_json_string().into()))
-                                    .await
-                                    .is_err()
-                                {
-                                    return;
-                                }
-                            }
-                        }
-                        Message::Ping(payload) => {
-                            if ws.send(Message::Pong(payload)).await.is_err() {
-                                return;
-                            }
-                        }
-                        Message::Close(_) => {
-                            let _ = ws.close(None).await;
+                while let Some(raw) = in_rx.recv().await {
+                    for frame in cdp.handle_raw(&raw).await {
+                        if out_tx.send(frame.to_json_string()).is_err() {
                             return;
                         }
-                        _ => {}
                     }
                 }
             });
         });
-        return Ok(());
-    }
 
-    // Consume HTTP request headers before writing the discovery response.
-    let mut req_buf = vec![0u8; n];
-    stream.read_exact(&mut req_buf).await?;
-
-    let path = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or("/");
-
-    let (status_line, body) = match path {
-        "/json/version" => {
-            let payload = DiscoveryVersion {
-                browser: "Snowkite/0.1",
-                protocol_version: "1.3",
-                user_agent: "Snowkite/0.1",
-                v8_version: "V8",
-                web_socket_debugger_url: ws_url,
-            };
-            (
-                "HTTP/1.1 200 OK",
-                serde_json::to_string(&payload).expect("discovery JSON serialization"),
-            )
-        }
-        "/json/list" | "/json" => ("HTTP/1.1 200 OK", "[]".to_string()),
-        _ => ("HTTP/1.1 404 Not Found", "{}".to_string()),
-    };
-
-    let response = format!(
-        "{status_line}\r\nContent-Type: application/json; charset=UTF-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(response.as_bytes()).await?;
-    stream.shutdown().await
+        (in_tx, out_rx)
+    })
 }
 
-fn is_websocket_upgrade(http_head: &str) -> bool {
-    http_head.lines().any(|line| {
-        line.split_once(':').is_some_and(|(k, v)| {
-            k.trim().eq_ignore_ascii_case("upgrade") && v.trim().eq_ignore_ascii_case("websocket")
-        })
+async fn get_version(State(state): State<ServerState>) -> Json<DiscoveryVersion> {
+    Json(DiscoveryVersion {
+        browser: "Snowkite/0.1",
+        protocol_version: "1.3",
+        user_agent: "Snowkite/0.1",
+        v8_version: "V8",
+        web_socket_debugger_url: state.ws_url,
     })
+}
+
+async fn ws_upgrade(ws: WebSocketUpgrade, State(state): State<ServerState>) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws(socket, state.spawn_worker))
+}
+
+async fn handle_ws(socket: WebSocket, spawn_worker: SpawnWorkerFn) {
+    let (in_tx, mut out_rx) = spawn_worker();
+    let (mut ws_tx, mut ws_rx) = socket.split();
+
+    loop {
+        tokio::select! {
+            incoming = ws_rx.next() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    if in_tx.send(text.to_string()).is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+            outgoing = out_rx.recv() => match outgoing {
+                Some(text) => {
+                    if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -228,6 +225,9 @@ mod tests {
     use snowkite_io::{HttpError, HttpRequest, HttpResponse, StatusCode};
     use snowkite_runtime::Browser;
     use snowkite_state_std::MemoryStateProvider;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio_tungstenite::tungstenite::Message as ClientMessage;
 
     use super::*;
 
@@ -289,13 +289,13 @@ mod tests {
         if let Some(sid) = session_id {
             req["sessionId"] = json!(sid);
         }
-        ws.send(Message::Text(req.to_string().into()))
+        ws.send(ClientMessage::Text(req.to_string().into()))
             .await
             .unwrap();
 
         loop {
             let msg = ws.next().await.unwrap().unwrap();
-            if let Message::Text(text) = msg {
+            if let ClientMessage::Text(text) = msg {
                 let parsed: Value = serde_json::from_str(&text).unwrap();
                 if parsed.get("id").and_then(Value::as_u64) == Some(id) {
                     return parsed;
