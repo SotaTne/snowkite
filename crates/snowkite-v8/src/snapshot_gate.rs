@@ -9,6 +9,8 @@
 //! tested deterministically in isolation.
 
 use std::cell::Cell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hasher;
 use std::marker::PhantomData;
 use std::sync::{Condvar, Mutex, MutexGuard};
 
@@ -33,15 +35,15 @@ impl SnapshotKey {
         {
             Self::DomShim
         } else {
-            Self::Custom(fnv1a_64(bytes))
+            Self::Custom(hash_bytes(bytes))
         }
     }
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &b| {
-        (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
