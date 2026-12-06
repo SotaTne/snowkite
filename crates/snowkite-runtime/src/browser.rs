@@ -185,23 +185,14 @@ async fn send_reqwest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dom_shim_snapshot;
     use snowkite_state_std::MemoryStateProvider;
-    use snowkite_v8::create_js_snapshot;
 
     #[tokio::test]
     async fn browser_goto_follows_redirect_persists_cookies_and_runs_inline_scripts() {
-        let bundle_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../js/dom-shim-bundle/dist/dom-shim.bundle.js");
-        let bundle_js = std::fs::read_to_string(&bundle_path).unwrap_or_else(|e| {
-            panic!(
-                "missing dom-shim bundle at {} ({e}); run `pnpm --dir js/dom-shim-bundle run build`",
-                bundle_path.display()
-            )
-        });
-        let snapshot = create_js_snapshot(&bundle_js).expect("snapshot should succeed");
-
         let mut seen = Vec::new();
-        let mut browser = Browser::new(MemoryStateProvider::new(), snapshot).unwrap();
+        let mut browser =
+            Browser::new(MemoryStateProvider::new(), test_dom_shim_snapshot()).unwrap();
 
         let mut page = browser
             .goto_with("https://a.test/login", |url, cookie_hdr| {
@@ -301,12 +292,8 @@ mod tests {
 
     #[tokio::test]
     async fn browser_persists_js_cookie_and_storage_writes_across_navigations() {
-        let bundle_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../js/dom-shim-bundle/dist/dom-shim.bundle.js");
-        let bundle_js = std::fs::read_to_string(&bundle_path).unwrap();
-        let snapshot = create_js_snapshot(&bundle_js).expect("snapshot should succeed");
-
-        let mut browser = Browser::new(MemoryStateProvider::new(), snapshot).unwrap();
+        let mut browser =
+            Browser::new(MemoryStateProvider::new(), test_dom_shim_snapshot()).unwrap();
 
         // Navigation 1: server sets HttpOnly `sid`; JS writes `js_tok`, attempts to
         // overwrite `sid` (must be ignored), and writes localStorage / sessionStorage.
