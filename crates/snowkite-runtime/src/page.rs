@@ -1,5 +1,7 @@
 //! Single loaded browser page combining its URL, DOM, and V8 `JsRuntime`.
 
+use std::time::Duration;
+
 use snowkite_state::{StateProvider, StorageKind};
 use snowkite_v8::{DomHandle, DomShimOptions, JsRuntime, JsStorageOp};
 use url::Url;
@@ -7,6 +9,8 @@ use url::Url;
 use crate::cookies::{apply_document_cookie_write, document_cookie_string};
 use crate::error::RuntimeResult;
 use crate::scripts::{scan_classic_scripts, ScriptSource};
+
+const DEFAULT_MAX_TIMER_TASKS: usize = 10_000;
 
 /// A live browser page navigated by [`crate::Browser`].
 pub struct Page {
@@ -76,6 +80,31 @@ impl Page {
         let updated = document_cookie_string(state.cookies(), &self.url)?;
         self.runtime.set_cookie_string(&updated)?;
         Ok(())
+    }
+
+    /// Return the remaining delay until the next scheduled timer, or `None` if idle.
+    pub fn next_timer_delay(&self) -> Option<Duration> {
+        self.runtime
+            .next_timer_delay_ms()
+            .map(Duration::from_millis)
+    }
+
+    /// Deterministically advance this page's virtual timer clock by `duration`,
+    /// firing every due timer in HTML order (flushing microtasks between each
+    /// macrotask). Returns the number of timer callbacks executed.
+    pub fn advance_timers(&mut self, duration: Duration) -> RuntimeResult<usize> {
+        self.advance_timers_with_limit(duration, DEFAULT_MAX_TIMER_TASKS)
+    }
+
+    /// Like [`Page::advance_timers`], bounded to at most `max_tasks` callbacks to
+    /// guard against runaway intervals or recursive `setTimeout(..., 0)` chains.
+    pub fn advance_timers_with_limit(
+        &mut self,
+        duration: Duration,
+        max_tasks: usize,
+    ) -> RuntimeResult<usize> {
+        let delta_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        Ok(self.runtime.advance_timers(delta_ms, max_tasks)?)
     }
 
     /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`
@@ -222,6 +251,51 @@ mod tests {
         assert_eq!(
             document_cookie_string(state.cookies(), page.url()).unwrap(),
             "tok=xyz"
+        );
+    }
+
+    #[test]
+    fn page_advance_timers_runs_nested_timeouts_and_updates_dom() {
+        let mut state = MemoryStateProvider::new();
+        let html = concat!(
+            "<!doctype html><html><body><div id=\"status\">init</div><script>",
+            "setTimeout(() => {",
+            "  document.getElementById('status').textContent = 'step1';",
+            "  setTimeout(() => {",
+            "    document.getElementById('status').textContent = 'done';",
+            "    localStorage.setItem('hydrated', 'yes');",
+            "  }, 20);",
+            "}, 10);",
+            "</script></body></html>",
+        );
+        let mut page =
+            Page::load_with_state(Url::parse("https://a.test/spa").unwrap(), html, &state).unwrap();
+
+        assert_eq!(page.next_timer_delay(), Some(Duration::from_millis(10)));
+        assert_eq!(page.advance_timers(Duration::from_millis(15)).unwrap(), 1);
+        assert_eq!(
+            page.eval_to_string("document.getElementById('status').textContent")
+                .unwrap(),
+            "step1"
+        );
+        assert_eq!(page.next_timer_delay(), Some(Duration::from_millis(15)));
+
+        assert_eq!(page.advance_timers(Duration::from_millis(20)).unwrap(), 1);
+        assert_eq!(page.next_timer_delay(), None);
+        assert_eq!(
+            page.eval_to_string("document.getElementById('status').textContent")
+                .unwrap(),
+            "done"
+        );
+
+        page.sync_state(&mut state).unwrap();
+        assert_eq!(
+            state
+                .storage()
+                .get_item(StorageKind::Local, "https://a.test", "hydrated")
+                .unwrap()
+                .as_deref(),
+            Some("yes")
         );
     }
 }

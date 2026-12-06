@@ -1,6 +1,7 @@
 //! V8 platform initialization, RAII isolate/context ownership, and scoped execution.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Once;
 
@@ -10,6 +11,7 @@ use crate::bridge;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::snapshot::DOM_SHIM_SNAPSHOT;
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
+use crate::timers::{TimerQueue, TimerQueueHandle};
 
 static V8_INIT: Once = Once::new();
 
@@ -54,6 +56,7 @@ pub struct JsRuntime {
     v8: V8Context,
     dom: Rc<DomHandle>,
     unhandled_rejections: UnhandledRejections,
+    timers: TimerQueueHandle,
 }
 
 impl JsRuntime {
@@ -88,17 +91,20 @@ impl JsRuntime {
 
         let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
+        let timers = Rc::new(RefCell::new(TimerQueue::default()));
 
         let mut isolate = v8::Isolate::new(params);
         isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
         isolate.set_promise_reject_callback(promise_reject_callback);
         isolate.set_slot(Rc::clone(&dom));
         isolate.set_slot(unhandled_rejections.clone());
+        isolate.set_slot(Rc::clone(&timers));
 
         Self {
             v8: V8Context::new(isolate, snapshot_guard),
             dom,
             unhandled_rejections,
+            timers,
         }
     }
 
@@ -224,6 +230,26 @@ impl JsRuntime {
             invoke_hook(tc, &hooks, method, &[v8_arg.into()])?;
             Ok(())
         })
+    }
+
+    pub(crate) fn call_hook_invoke_timer(
+        &mut self,
+        id: u32,
+        keep_callback: bool,
+    ) -> Result<(), EvalError> {
+        let Some(hooks) = self.v8.hooks.clone() else {
+            return Ok(());
+        };
+        self.with_scope(|tc| {
+            let v8_id = v8::Integer::new_from_unsigned(tc, id);
+            let v8_keep = v8::Boolean::new(tc, keep_callback);
+            invoke_hook(tc, &hooks, "invokeTimer", &[v8_id.into(), v8_keep.into()])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn timers(&self) -> &TimerQueueHandle {
+        &self.timers
     }
 
     /// Borrow the underlying `kitesurf_core::DomHandle`.

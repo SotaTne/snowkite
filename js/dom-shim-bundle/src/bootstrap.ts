@@ -1,3 +1,4 @@
+import { installTimers, type HostTimerCore, type InvokeTimerHook } from "./timers.ts";
 import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
 
 const BOOTSTRAP_HOOK = "__snowkiteBootstrapDom";
@@ -33,12 +34,15 @@ export interface SnowkiteRuntimeHooks {
   drainCookieWrites: () => string[];
   setCookieString: (s: string) => void;
   drainStorageOps: () => StorageOpTuple[];
+  invokeTimer: InvokeTimerHook;
 }
 
 export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
   function bootstrapDom(core: never, opts: BootstrapOpts): SnowkiteRuntimeHooks {
     const g = globalThis as Record<string, unknown>;
-    // One-shot hook: remove immediately so page scripts never observe it.
+    // One-shot hook: remove from `globalThis` immediately on entry.
+    // The currently running `bootstrapDom` invocation continues uninterrupted,
+    // while ensuring `buildDocument`, error paths, and page scripts never observe it.
     delete g[BOOTSTRAP_HOOK];
 
     const bag = buildDocument(core, opts);
@@ -63,11 +67,13 @@ export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
       opts.initialLocalStorage,
       opts.initialSessionStorage,
     );
+    const invokeTimer = installTimers(g, core as unknown as HostTimerCore);
 
     return {
       drainCookieWrites: bag.drainCookieWrites,
       setCookieString: bag.setCookieString,
       drainStorageOps,
+      invokeTimer,
     };
   }
 

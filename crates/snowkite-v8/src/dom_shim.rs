@@ -98,6 +98,21 @@ impl JsRuntime {
         }
         Ok(ops)
     }
+    /// Return the remaining delay in milliseconds until the earliest pending timer,
+    /// or `None` if idle (pure Rust O(1) check, never enters V8).
+    pub fn next_timer_delay_ms(&self) -> Option<u64> {
+        self.timers().borrow().next_delay_ms()
+    }
+
+    /// Deterministically advance this runtime's virtual timer clock by `delta_ms`,
+    /// firing due timers in HTML order (flushing V8 microtasks between each
+    /// macrotask) up to `max_tasks` callbacks.
+    pub fn advance_timers(&mut self, delta_ms: u64, max_tasks: usize) -> Result<usize, EvalError> {
+        let timers = self.timers().clone();
+        crate::timers::advance(&timers, delta_ms, max_tasks, |due| {
+            self.call_hook_invoke_timer(due.id, due.keep_callback)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -163,6 +178,44 @@ mod tests {
         assert_eq!(
             rt.dom().outer_html(go_id as u32),
             r#"<button id="go">Click me</button>"#
+        );
+    }
+
+    #[test]
+    fn dom_shim_timers_respect_delay_order_clear_intervals_and_microtasks() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://timers.test/");
+        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+
+        rt.eval_to_string(
+            r#"
+            globalThis.events = [];
+            const cancelled = setTimeout(() => events.push("cancelled"), 5);
+            clearTimeout(cancelled);
+
+            setTimeout((label) => {
+                events.push(label);
+                Promise.resolve().then(() => events.push("micro-after-t1"));
+            }, 0, "t1");
+            setTimeout(() => events.push("t2"), 0);
+            setTimeout(() => events.push("late"), 25);
+
+            let ticks = 0;
+            const iv = setInterval(() => {
+                ticks += 1;
+                events.push("iv-" + ticks);
+                if (ticks === 2) clearInterval(iv);
+            }, 10);
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(rt.next_timer_delay_ms(), Some(0));
+        let fired = rt.advance_timers(50, 100).unwrap();
+        assert_eq!(fired, 5);
+        assert_eq!(rt.next_timer_delay_ms(), None);
+        assert_eq!(
+            rt.eval_to_string("events.join('|')").unwrap(),
+            "t1|micro-after-t1|t2|iv-1|iv-2|late"
         );
     }
 }

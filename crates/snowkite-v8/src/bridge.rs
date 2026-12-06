@@ -2,6 +2,8 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
+use crate::timers::TimerQueueHandle;
+
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
 /// by the isolate's type-safe `Rc<DomHandle>` slot.
 ///
@@ -77,7 +79,7 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "assignedNodesOf", cb_assigned_nodes_of);
     bind_fn(scope, core_obj, "detachedRoots", cb_detached_roots);
 
-    // Layout & resource hooks
+    // Layout, resource, & timer hooks
     bind_fn(scope, core_obj, "layoutMode", cb_layout_mode);
     bind_fn(scope, core_obj, "viewportSize", cb_viewport_size);
     bind_fn(
@@ -86,6 +88,8 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
         "pumpResourceMessages",
         cb_pump_resource_messages,
     );
+    bind_fn(scope, core_obj, "scheduleTimer", cb_schedule_timer);
+    bind_fn(scope, core_obj, "clearTimer", cb_clear_timer);
 
     core_obj
 }
@@ -118,6 +122,37 @@ fn dom_from_scope(scope: &v8::PinScope<'_, '_>) -> Rc<DomHandle> {
             .get_slot::<Rc<DomHandle>>()
             .expect("missing DomHandle isolate slot"),
     )
+}
+
+fn cb_schedule_timer(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let timers = Rc::clone(
+        scope
+            .get_slot::<TimerQueueHandle>()
+            .expect("missing TimerQueueHandle isolate slot"),
+    );
+    let delay = args.get(0).number_value(scope).unwrap_or(0.0);
+    let repeat = args.get(1).boolean_value(scope);
+    let id = timers.borrow_mut().schedule(delay, repeat);
+    rv.set(v8::Integer::new_from_unsigned(scope, id).into());
+}
+
+fn cb_clear_timer(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let timers = Rc::clone(
+        scope
+            .get_slot::<TimerQueueHandle>()
+            .expect("missing TimerQueueHandle isolate slot"),
+    );
+    if let Some(id) = args.get(0).uint32_value(scope) {
+        timers.borrow_mut().clear(id);
+    }
 }
 
 fn arg_string(
