@@ -3351,6 +3351,8 @@ dependencies = [
  "cookie",
  "cookie_store",
  "reqwest",
+ "serde",
+ "serde_json",
  "snowkite-state",
  "snowkite-state-std",
  "snowkite-v8",

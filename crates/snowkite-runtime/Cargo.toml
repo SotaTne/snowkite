@@ -9,6 +9,8 @@ description = "Native browser runtime (HTTP navigation, RFC 6265 cookies, script
 cookie = "0.18"
 cookie_store = { version = "0.21", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "charset", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 snowkite-state = { path = "../snowkite-state" }
 snowkite-v8 = { path = "../snowkite-v8" }
 url = "2"

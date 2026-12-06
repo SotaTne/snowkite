@@ -10,6 +10,7 @@ mod browser;
 pub mod cookies;
 mod error;
 mod page;
+mod scripts;
 
 pub use browser::Browser;
 pub use error::{RuntimeError, RuntimeResult};
