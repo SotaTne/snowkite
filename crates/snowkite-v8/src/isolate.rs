@@ -9,6 +9,7 @@ use kitesurf_core::DomHandle;
 
 use crate::bridge;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
+use crate::host_contract::RuntimeHook;
 use crate::snapshot::DOM_SHIM_SNAPSHOT;
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
 use crate::timers::{TimerQueue, TimerQueueHandle};
@@ -168,13 +169,13 @@ impl JsRuntime {
 
     pub(crate) fn call_hook_string_vec(
         &mut self,
-        hook: crate::host_contract::RuntimeHook,
+        hook: RuntimeHook,
     ) -> Result<Vec<String>, EvalError> {
         let Some(hooks) = self.v8.hooks.clone() else {
             return Ok(Vec::new());
         };
         self.with_scope(|tc| {
-            let ret = invoke_hook(tc, &hooks, hook.name(), &[])?;
+            let ret = invoke_hook(tc, &hooks, hook, &[])?;
             let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
                 return Ok(Vec::new());
             };
@@ -191,13 +192,13 @@ impl JsRuntime {
 
     pub(crate) fn call_hook_string_tuples(
         &mut self,
-        hook: crate::host_contract::RuntimeHook,
+        hook: RuntimeHook,
     ) -> Result<Vec<[String; 4]>, EvalError> {
         let Some(hooks) = self.v8.hooks.clone() else {
             return Ok(Vec::new());
         };
         self.with_scope(|tc| {
-            let ret = invoke_hook(tc, &hooks, hook.name(), &[])?;
+            let ret = invoke_hook(tc, &hooks, hook, &[])?;
             let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
                 return Ok(Vec::new());
             };
@@ -222,7 +223,7 @@ impl JsRuntime {
 
     pub(crate) fn call_hook_with_string(
         &mut self,
-        hook: crate::host_contract::RuntimeHook,
+        hook: RuntimeHook,
         arg: &str,
     ) -> Result<(), EvalError> {
         let Some(hooks) = self.v8.hooks.clone() else {
@@ -231,7 +232,7 @@ impl JsRuntime {
         self.with_scope(|tc| {
             let v8_arg = v8::String::new(tc, arg)
                 .ok_or_else(|| EvalError::message("failed to allocate V8 hook argument"))?;
-            invoke_hook(tc, &hooks, hook.name(), &[v8_arg.into()])?;
+            invoke_hook(tc, &hooks, hook, &[v8_arg.into()])?;
             Ok(())
         })
     }
@@ -250,7 +251,7 @@ impl JsRuntime {
             invoke_hook(
                 tc,
                 &hooks,
-                crate::host_contract::RuntimeHook::InvokeTimer.name(),
+                RuntimeHook::InvokeTimer,
                 &[v8_id.into(), v8_keep.into()],
             )?;
             Ok(())
@@ -316,9 +317,10 @@ impl JsRuntime {
 fn invoke_hook<'s>(
     tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, 's, v8::HandleScope<'_>>>,
     hooks: &v8::Global<v8::Object>,
-    method: &str,
+    hook: RuntimeHook,
     args: &[v8::Local<'s, v8::Value>],
 ) -> Result<v8::Local<'s, v8::Value>, EvalError> {
+    let method = hook.name();
     let hooks_obj = v8::Local::new(tc, hooks);
     let key = v8::String::new(tc, method)
         .ok_or_else(|| EvalError::message("failed to allocate V8 hook key"))?;

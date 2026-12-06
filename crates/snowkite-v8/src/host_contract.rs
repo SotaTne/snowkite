@@ -1,8 +1,8 @@
 //! Single source of truth for the private JS <-> Rust bootstrap & hook contract.
 //!
-//! Keeping all hook names in one enum lets Rust validate the JS `SnowkiteRuntimeHooks`
-//! object returned by `js/dom-shim-bundle/src/bootstrap.ts` immediately on boot,
-//! and lets unit tests assert exact 1-to-1 key parity (zero missing, zero extra).
+//! Keeping all hook names in one enum ensures Rust only invokes contracted hooks
+//! and lets unit tests assert exact 1-to-1 key parity (zero missing, zero extra)
+//! against `SnowkiteRuntimeHooks` returned by `js/dom-shim-bundle/src/bootstrap.ts`.
 
 /// One-shot global function registered in the V8 Startup Snapshot and invoked
 /// once per isolate to wire `dom-shim` + Web API extensions.
