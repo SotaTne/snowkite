@@ -18,6 +18,7 @@ use crate::protocol::{
     CdpError, CdpEvent, CdpEventName, CdpOutgoing, CdpRequest, CdpResponse, PARSE_ERROR,
 };
 use crate::runtime::RuntimeMethod;
+use crate::storage::StorageMethod;
 use crate::target::TargetMethod;
 
 pub(crate) const ABOUT_BLANK: &str = "about:blank";
@@ -28,6 +29,7 @@ enum CdpMethod {
     Emulation(EmulationMethod),
     Log(LogMethod),
     Network(NetworkMethod),
+    Storage(StorageMethod),
     Target(TargetMethod),
     Page(PageMethod),
     Runtime(RuntimeMethod),
@@ -43,6 +45,7 @@ impl CdpMethod {
             "Emulation" => EmulationMethod::parse(name).map(Self::Emulation),
             "Log" => LogMethod::parse(name).map(Self::Log),
             "Network" => NetworkMethod::parse(name).map(Self::Network),
+            "Storage" => StorageMethod::parse(name).map(Self::Storage),
             "Target" => TargetMethod::parse(name).map(Self::Target),
             "Page" => PageMethod::parse(name).map(Self::Page),
             "Runtime" => RuntimeMethod::parse(name).map(Self::Runtime),
@@ -243,6 +246,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             Ok(CdpMethod::Emulation(m)) => emulation::dispatch(m),
             Ok(CdpMethod::Log(m)) => log::dispatch(m),
             Ok(CdpMethod::Network(m)) => network::dispatch(m),
+            Ok(CdpMethod::Storage(m)) => self.dispatch_storage(m, req.params),
             Ok(CdpMethod::Target(m)) => self.dispatch_target(m, req.params, &mut events).await,
             Ok(CdpMethod::Page(m)) => {
                 self.dispatch_page(m, req.session_id.as_deref(), req.params, &mut events)

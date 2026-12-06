@@ -14,6 +14,7 @@ pub(crate) enum TargetMethod {
     GetTargetInfo,
     CreateTarget,
     AttachToTarget,
+    AttachToBrowserTarget,
     DetachFromTarget,
     CloseTarget,
     SetDiscoverTargets,
@@ -27,6 +28,7 @@ impl TargetMethod {
             "getTargetInfo" => Some(Self::GetTargetInfo),
             "createTarget" => Some(Self::CreateTarget),
             "attachToTarget" => Some(Self::AttachToTarget),
+            "attachToBrowserTarget" => Some(Self::AttachToBrowserTarget),
             "detachFromTarget" => Some(Self::DetachFromTarget),
             "closeTarget" => Some(Self::CloseTarget),
             "setDiscoverTargets" => Some(Self::SetDiscoverTargets),
@@ -94,6 +96,10 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             TargetMethod::AttachToTarget => {
                 let p: TargetIdParams = parse_params(params)?;
                 let session_id = self.attach_target_internal(&p.target_id, events)?;
+                Ok(json!({ "sessionId": session_id }))
+            }
+            TargetMethod::AttachToBrowserTarget => {
+                let session_id = format!("browser-session-{}", self.alloc_id());
                 Ok(json!({ "sessionId": session_id }))
             }
             TargetMethod::DetachFromTarget => {
