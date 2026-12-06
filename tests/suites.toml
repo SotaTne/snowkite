@@ -1,11 +1,18 @@
 # External test suite configuration for `cargo suite`.
-# Run `cargo suite pw --spec <file>` to set up (cached under tests/.cache/) and execute specs.
+# Run `cargo suite pw --spec <file>` or `cargo suite wpt --filter /dom/nodes/ --limit 10`.
 #
 # Schema:
 #   [pw]
 #     repo : string (required) Upstream Playwright git repository URL
 #     tag  : string (required) Upstream Playwright git tag matching vendor/tests/pw/patches/
+#
+#   [wpt]
+#     repo : string (required) Upstream WPT git repository URL
+#            (pinned commit SHA is read from vendor/tests/wpt/wpt-revision.json)
 
 [pw]
 repo = "https://github.com/microsoft/playwright.git"
 tag = "v1.62.0"
+
+[wpt]
+repo = "https://github.com/web-platform-tests/wpt.git"

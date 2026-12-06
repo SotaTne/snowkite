@@ -8,12 +8,18 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 pub struct SuitesManifest {
     pub pw: PwSuiteConfig,
+    pub wpt: WptSuiteConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PwSuiteConfig {
     pub repo: String,
     pub tag: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WptSuiteConfig {
+    pub repo: String,
 }
 
 /// Resolved repository paths and parsed `tests/suites.toml` manifest shared across commands.
@@ -47,6 +53,10 @@ impl SuiteConfig {
 
     pub fn pw(&self) -> &PwSuiteConfig {
         &self.manifest.pw
+    }
+
+    pub fn wpt(&self) -> &WptSuiteConfig {
+        &self.manifest.wpt
     }
 
     /// Upstream read-only metadata directory under `vendor/tests/<suite>`.
@@ -83,5 +93,6 @@ mod tests {
         let cfg = SuiteConfig::load().unwrap();
         assert!(!cfg.pw().repo.is_empty());
         assert!(!cfg.pw().tag.is_empty());
+        assert!(!cfg.wpt().repo.is_empty());
     }
 }

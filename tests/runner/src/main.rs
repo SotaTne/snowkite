@@ -28,5 +28,6 @@ async fn dispatch(cli: Cli) -> Result<ExitCode, String> {
     let cfg = SuiteConfig::load()?;
     match cli.command {
         Command::Pw(args) => commands::pw::run(&cfg, args).await,
+        Command::Wpt(args) => commands::wpt::run(&cfg, args).await,
     }
 }

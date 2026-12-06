@@ -3697,11 +3697,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "snowkite-cdp",
+ "snowkite-io",
  "snowkite-io-std",
  "snowkite-runtime",
  "snowkite-state-std",
  "tokio",
  "toml 0.8.23",
+ "url",
 ]
 
 [[package]]

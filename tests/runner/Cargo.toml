@@ -12,11 +12,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = "0.10"
 snowkite-cdp = { path = "../../crates/snowkite-cdp", features = ["server"] }
+snowkite-io = { path = "../../crates/snowkite-io" }
 snowkite-io-std = { path = "../../crates/snowkite-io-std" }
 snowkite-runtime = { path = "../../crates/snowkite-runtime" }
 snowkite-state-std = { path = "../../crates/snowkite-state-std" }
-tokio = { version = "1", features = ["macros", "process", "rt", "sync"] }
+tokio = { version = "1", features = ["macros", "process", "rt", "sync", "time"] }
 toml = "0.8"
+url = "2"
 
 [lints]
 workspace = true

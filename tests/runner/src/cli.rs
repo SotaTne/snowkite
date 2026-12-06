@@ -16,6 +16,9 @@ pub struct Cli {
 pub enum Command {
     /// Run upstream Playwright page specs against an in-process Snowkite CDP server.
     Pw(PwArgs),
+
+    /// Run upstream Web Platform Tests (WPT) in-process against Snowkite's runtime.
+    Wpt(WptArgs),
 }
 
 #[derive(Debug, Args)]
@@ -42,6 +45,36 @@ pub struct PwArgs {
     /// Rebuild the Playwright cache even if the stamp matches.
     #[arg(long)]
     pub force_setup: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct WptArgs {
+    /// Explicit WPT test paths to run (e.g. /dom/nodes/CharacterData-data.html).
+    pub tests: Vec<String>,
+
+    /// Filter allow-listed WPT paths by substring (e.g. /dom/nodes/).
+    #[arg(short = 'f', long = "filter", value_name = "SUBSTR")]
+    pub filter: Option<String>,
+
+    /// Cap the number of WPT files executed in a single run.
+    #[arg(short = 'n', long = "limit", value_name = "COUNT")]
+    pub limit: Option<usize>,
+
+    /// Per-test timeout in milliseconds.
+    #[arg(long = "timeout-ms", default_value_t = 5_000, value_name = "MS")]
+    pub timeout_ms: u64,
+
+    /// Ensure the WPT checkout is synced to the pinned revision and exit.
+    #[arg(long)]
+    pub setup_only: bool,
+
+    /// Re-clone the WPT cache even if HEAD matches the pinned revision.
+    #[arg(long)]
+    pub force_setup: bool,
+
+    /// Print per-test outcome lines even for passing tests.
+    #[arg(short = 'v', long = "verbose")]
+    pub verbose: bool,
 }
 
 #[cfg(test)]
