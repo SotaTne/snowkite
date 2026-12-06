@@ -147,20 +147,8 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dom_shim_snapshot;
     use snowkite_state_std::MemoryStateProvider;
-    use snowkite_v8::create_js_snapshot;
-
-    fn test_snapshot() -> Vec<u8> {
-        let bundle_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../js/dom-shim-bundle/dist/dom-shim.bundle.js");
-        let bundle_js = std::fs::read_to_string(&bundle_path).unwrap_or_else(|e| {
-            panic!(
-                "missing dom-shim bundle at {} ({e}); run `pnpm --dir js/dom-shim-bundle run build`",
-                bundle_path.display()
-            )
-        });
-        create_js_snapshot(&bundle_js).expect("snapshot should succeed")
-    }
 
     #[test]
     fn page_load_runs_inline_classic_scripts_and_skips_external_or_data_scripts() {
@@ -179,7 +167,7 @@ mod tests {
             Url::parse("https://a.test/page").unwrap(),
             html,
             "theme=dark",
-            test_snapshot(),
+            test_dom_shim_snapshot(),
         )
         .unwrap();
 
@@ -211,7 +199,7 @@ mod tests {
             Url::parse("https://a.test/app").unwrap(),
             html,
             &state,
-            test_snapshot(),
+            test_dom_shim_snapshot(),
         )
         .unwrap();
 
