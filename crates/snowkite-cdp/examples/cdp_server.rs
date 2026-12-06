@@ -1,4 +1,8 @@
-//! Minimal standalone Snowkite CDP server for Playwright / Puppeteer / DevTools.
+//! Temporary standalone Snowkite CDP server for Playwright / Puppeteer / DevTools testing.
+//!
+//! NOTE: This example is a temporary entrypoint to keep `snowkite-cdp` free of
+//! runtime/IO binary dependencies during early development, and is intended to
+//! be replaced once a dedicated CLI crate is introduced.
 //!
 //! Run with:
 //!   cargo run -p snowkite-cdp --features server --example cdp_server
