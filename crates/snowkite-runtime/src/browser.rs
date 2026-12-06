@@ -11,7 +11,7 @@ use url::Url;
 use crate::cookies::{apply_set_cookie_header, cookie_header_for_url};
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::page::Page;
-use crate::scripts::{collect_classic_scripts, order_for_execution, ScriptSource};
+use crate::scripts::{order_for_execution, scan_classic_scripts, ScriptSource};
 
 /// Matches WHATWG Fetch and Kitesurf's `MAX_REDIRECT_HOPS`.
 pub const MAX_REDIRECT_HOPS: usize = 20;
@@ -84,7 +84,7 @@ impl<S: StateProvider> Browser<S> {
         let walk = walk_redirects(target, self.state.cookies_mut(), &mut fetch_hop).await?;
         let mut page = Page::init_with_state(walk.final_url, &walk.body, &self.state)?;
 
-        let scripts = order_for_execution(collect_classic_scripts(page.dom(), page.url()));
+        let scripts = order_for_execution(scan_classic_scripts(&walk.body, page.url()));
         for script in scripts {
             match script.source {
                 ScriptSource::Inline(code) => {

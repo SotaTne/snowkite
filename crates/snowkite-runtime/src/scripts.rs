@@ -1,7 +1,7 @@
-//! HTML classic `<script>` discovery, `<base href>` resolution, and execution ordering.
+//! HTML classic `<script>` discovery via Kitesurf's [`DocScanner`] and execution ordering.
 
 use serde::Deserialize;
-use snowkite_v8::DomHandle;
+use snowkite_v8::DocScanner;
 use url::Url;
 
 /// Where a classic `<script>` gets its JavaScript source text from.
@@ -21,28 +21,48 @@ pub(crate) struct ClassicScript {
 }
 
 #[derive(Deserialize)]
-struct AttributeListPayload {
+struct ScanOutput {
+    #[serde(rename = "baseHref")]
+    base_href: Option<String>,
     #[serde(default)]
-    attributes: Option<Vec<String>>,
+    scripts: Vec<ScannedScript>,
 }
 
-/// Collect all classic JavaScript `<script>` elements in document tree order,
-/// resolving relative `src` URLs against the first `<base href>` (if any) or `page_url`.
-pub(crate) fn collect_classic_scripts(dom: &DomHandle, page_url: &Url) -> Vec<ClassicScript> {
-    let base_url = resolve_base_url(dom, page_url);
-    let script_ids = dom.query_selector_all_native("script").unwrap_or_default();
+#[derive(Deserialize)]
+struct ScannedScript {
+    src: Option<String>,
+    kind: String,
+    defer: bool,
+    #[serde(rename = "async")]
+    is_async: bool,
+    body: String,
+}
 
-    let mut scripts = Vec::new();
-    for id in script_ids {
-        let Ok(uid) = u32::try_from(id) else {
-            continue;
-        };
-        let attrs = read_attributes(dom, uid);
-        if !is_classic_js_type(attr_value(&attrs, "type")) {
+/// Scan raw HTML with Kitesurf's [`DocScanner`] and return all classic JavaScript
+/// `<script>` elements in document order, resolving relative `src` URLs against
+/// `<base href>` (if present) or `page_url`.
+pub(crate) fn scan_classic_scripts(html: &str, page_url: &Url) -> Vec<ClassicScript> {
+    let mut scanner = DocScanner::new();
+    scanner.push(html.as_bytes());
+    let json = scanner.finish();
+    let Ok(scan) = serde_json::from_str::<ScanOutput>(&json) else {
+        return Vec::new();
+    };
+
+    let base_url = scan
+        .base_href
+        .as_deref()
+        .map(str::trim)
+        .filter(|href| !href.is_empty())
+        .and_then(|href| page_url.join(href).ok())
+        .unwrap_or_else(|| page_url.clone());
+
+    let mut out = Vec::new();
+    for script in scan.scripts {
+        if script.kind != "classic" {
             continue;
         }
-
-        if let Some(raw_src) = attr_value(&attrs, "src") {
+        if let Some(raw_src) = script.src {
             let trimmed = raw_src.trim();
             if trimmed.is_empty() {
                 continue;
@@ -50,23 +70,18 @@ pub(crate) fn collect_classic_scripts(dom: &DomHandle, page_url: &Url) -> Vec<Cl
             let Ok(url) = base_url.join(trimmed) else {
                 continue;
             };
-            let defer = has_attr(&attrs, "defer") && !has_attr(&attrs, "async");
-            scripts.push(ClassicScript {
+            out.push(ClassicScript {
                 source: ScriptSource::External(url),
-                defer,
+                defer: script.defer && !script.is_async,
             });
-        } else {
-            let body = dom.text_content(uid);
-            if body.trim().is_empty() {
-                continue;
-            }
-            scripts.push(ClassicScript {
-                source: ScriptSource::Inline(body),
+        } else if !script.body.trim().is_empty() {
+            out.push(ClassicScript {
+                source: ScriptSource::Inline(script.body),
                 defer: false,
             });
         }
     }
-    scripts
+    out
 }
 
 /// Order scripts for HTML classic execution: all non-deferred scripts in document
@@ -77,85 +92,12 @@ pub(crate) fn order_for_execution(scripts: Vec<ClassicScript>) -> Vec<ClassicScr
     immediate
 }
 
-fn resolve_base_url(dom: &DomHandle, page_url: &Url) -> Url {
-    let Ok(id) = dom.query_selector_native("base[href]") else {
-        return page_url.clone();
-    };
-    let Ok(uid) = u32::try_from(id) else {
-        return page_url.clone();
-    };
-    let attrs = read_attributes(dom, uid);
-    attr_value(&attrs, "href")
-        .map(str::trim)
-        .filter(|href| !href.is_empty())
-        .and_then(|href| page_url.join(href).ok())
-        .unwrap_or_else(|| page_url.clone())
-}
-
-fn read_attributes(dom: &DomHandle, node_id: u32) -> Vec<(String, String)> {
-    let Ok(Some(json)) = dom.attribute_list_json(node_id) else {
-        return Vec::new();
-    };
-    let Ok(payload) = serde_json::from_str::<AttributeListPayload>(&json) else {
-        return Vec::new();
-    };
-    payload
-        .attributes
-        .unwrap_or_default()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|[k, v]| (k.clone(), v.clone()))
-        .collect()
-}
-
-fn attr_value<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    attrs
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.as_str())
-}
-
-fn has_attr(attrs: &[(String, String)], name: &str) -> bool {
-    attr_value(attrs, name).is_some()
-}
-
-/// WHATWG HTML JavaScript MIME type essence match for classic `<script>` elements.
-fn is_classic_js_type(raw_type: Option<&str>) -> bool {
-    let Some(raw) = raw_type else {
-        return true;
-    };
-    let essence = raw.split(';').next().unwrap_or("").trim();
-    if essence.is_empty() {
-        return true;
-    }
-    matches!(
-        essence.to_ascii_lowercase().as_str(),
-        "application/ecmascript"
-            | "application/javascript"
-            | "application/x-ecmascript"
-            | "application/x-javascript"
-            | "text/ecmascript"
-            | "text/javascript"
-            | "text/javascript1.0"
-            | "text/javascript1.1"
-            | "text/javascript1.2"
-            | "text/javascript1.3"
-            | "text/javascript1.4"
-            | "text/javascript1.5"
-            | "text/jscript"
-            | "text/livescript"
-            | "text/x-ecmascript"
-            | "text/x-javascript"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn collects_inline_external_defer_and_resolves_base_href() {
+    fn scans_inline_external_defer_base_href_and_skips_template_or_module_scripts() {
         let html = concat!(
             "<!doctype html><html><head>",
             "<base href=\"https://cdn.example/assets/\">",
@@ -164,16 +106,16 @@ mod tests {
             "<script type=\"application/json\">{\"ignored\":true}</script>",
             "<script type=\"module\" src=\"mod.js\"></script>",
             "</head><body>",
+            "<template><script>insideTemplateMustNotRun();</script></template>",
             "<script defer>inlineDeferIgnored();</script>",
-            "<script type=\"text/javascript; charset=utf-8\" src=\"./main.js\"></script>",
+            "<script type=\"text/javascript; charset=utf-8\" src=\"./ignored-param.js\"></script>",
+            "<script type=\"text/javascript\" src=\"./main.js\"></script>",
             "<script src=\"/root.js\"></script>",
             "</body></html>",
         );
         let page_url = Url::parse("https://app.example/page/index.html").unwrap();
-        let dom = DomHandle::new(html, page_url.as_str());
 
-        let collected = collect_classic_scripts(&dom, &page_url);
-        let ordered = order_for_execution(collected);
+        let ordered = order_for_execution(scan_classic_scripts(html, &page_url));
 
         assert_eq!(
             ordered,
@@ -208,19 +150,5 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn classic_js_type_matches_html_spec_mime_types() {
-        assert!(is_classic_js_type(None));
-        assert!(is_classic_js_type(Some("")));
-        assert!(is_classic_js_type(Some("  ")));
-        assert!(is_classic_js_type(Some("text/javascript")));
-        assert!(is_classic_js_type(Some(
-            "APPLICATION/JAVASCRIPT; charset=utf-8"
-        )));
-        assert!(!is_classic_js_type(Some("module")));
-        assert!(!is_classic_js_type(Some("importmap")));
-        assert!(!is_classic_js_type(Some("application/json")));
     }
 }

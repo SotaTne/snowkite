@@ -6,7 +6,7 @@ use url::Url;
 
 use crate::cookies::{apply_document_cookie_write, document_cookie_string};
 use crate::error::RuntimeResult;
-use crate::scripts::{collect_classic_scripts, ScriptSource};
+use crate::scripts::{scan_classic_scripts, ScriptSource};
 
 /// A live browser page navigated by [`crate::Browser`].
 pub struct Page {
@@ -24,7 +24,7 @@ impl Page {
             ..DomShimOptions::default()
         };
         let mut page = Self::init_with_options(url, html, &opts)?;
-        page.run_inline_scripts()?;
+        page.run_inline_scripts(html)?;
         Ok(page)
     }
 
@@ -36,7 +36,7 @@ impl Page {
         state: &S,
     ) -> RuntimeResult<Self> {
         let mut page = Self::init_with_state(url, html, state)?;
-        page.run_inline_scripts()?;
+        page.run_inline_scripts(html)?;
         Ok(page)
     }
 
@@ -126,10 +126,9 @@ impl Page {
         self.runtime.take_unhandled_rejections()
     }
 
-    /// Execute all inline classic `<script>` elements currently in the document
-    /// in tree order as top-level classic scripts.
-    fn run_inline_scripts(&mut self) -> RuntimeResult<()> {
-        let sources: Vec<String> = collect_classic_scripts(self.runtime.dom(), &self.url)
+    /// Execute all inline classic `<script>` elements in `html` in document order.
+    fn run_inline_scripts(&mut self, html: &str) -> RuntimeResult<()> {
+        let sources: Vec<String> = scan_classic_scripts(html, &self.url)
             .into_iter()
             .filter_map(|script| match script.source {
                 ScriptSource::Inline(code) => Some(code),
