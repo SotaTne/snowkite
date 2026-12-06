@@ -1,3 +1,4 @@
+import { installTimers, type HostTimerCore, type InvokeTimerHook } from "./timers.ts";
 import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
 
 const BOOTSTRAP_HOOK = "__snowkiteBootstrapDom";
@@ -33,6 +34,7 @@ export interface SnowkiteRuntimeHooks {
   drainCookieWrites: () => string[];
   setCookieString: (s: string) => void;
   drainStorageOps: () => StorageOpTuple[];
+  invokeTimer: InvokeTimerHook;
 }
 
 export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
@@ -63,11 +65,13 @@ export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
       opts.initialLocalStorage,
       opts.initialSessionStorage,
     );
+    const invokeTimer = installTimers(g, core as unknown as HostTimerCore);
 
     return {
       drainCookieWrites: bag.drainCookieWrites,
       setCookieString: bag.setCookieString,
       drainStorageOps,
+      invokeTimer,
     };
   }
 
