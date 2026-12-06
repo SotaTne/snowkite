@@ -1,0 +1,11 @@
+# External test suite configuration for `cargo suite`.
+# Run `cargo suite pw --spec <file>` to set up (cached under tests/.cache/) and execute specs.
+#
+# Schema:
+#   [pw]
+#     repo : string (required) Upstream Playwright git repository URL
+#     tag  : string (required) Upstream Playwright git tag matching vendor/tests/pw/patches/
+
+[pw]
+repo = "https://github.com/microsoft/playwright.git"
+tag = "v1.62.0"
