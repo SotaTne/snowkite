@@ -5,12 +5,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
-use tokio::process::Command as AsyncCommand;
 
-use crate::actions::process::run_checked;
 use crate::actions::report::ReportSummary;
 use crate::actions::server::RunningServer;
-use crate::actions::{fs as xfs, git, specs, stamp};
+use crate::actions::{fs as xfs, git, node, specs, stamp};
 use crate::cli::PwArgs;
 use crate::config::{PwSuiteConfig, SuiteConfig};
 
@@ -96,26 +94,28 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
         }
     );
 
-    let mut cmd = AsyncCommand::new("node");
-    cmd.current_dir(&pw_dir)
-        .args([
-            "packages/playwright/cli.js",
-            "test",
-            "--config=tests/kitesurf/playwright.config.ts",
-        ])
-        .args(&selected)
-        .env("NPM_TOKEN", std::env::var("NPM_TOKEN").unwrap_or_default())
-        .env("PWPAGE_IMPL", "kitesurf")
-        .env("KITESURF_WS", server.ws_endpoint())
-        .env("PWTEST_JSON_OUTPUT", &json_out);
-    if let Some(grep) = &args.grep {
-        cmd.arg("--grep").arg(grep);
+    let mut node_args = vec![
+        "packages/playwright/cli.js".to_string(),
+        "test".to_string(),
+        "--config=tests/kitesurf/playwright.config.ts".to_string(),
+    ];
+    node_args.extend(selected);
+    if let Some(grep) = args.grep {
+        node_args.push("--grep".to_string());
+        node_args.push(grep);
     }
 
-    let status = cmd
-        .status()
-        .await
-        .map_err(|e| format!("failed to launch Playwright CLI (`node`): {e}"))?;
+    let json_out_str = json_out.to_string_lossy().into_owned();
+    let status = node::run_node(
+        &pw_dir,
+        &node_args,
+        &[
+            ("PWPAGE_IMPL", "kitesurf"),
+            ("KITESURF_WS", server.ws_endpoint()),
+            ("PWTEST_JSON_OUTPUT", &json_out_str),
+        ],
+    )
+    .await?;
     server.stop().await;
 
     if json_out.exists() {
@@ -155,11 +155,8 @@ fn ensure_setup(
     xfs::reset_dir(pw_dir)?;
     git::clone_tag("pw-setup", &pw_cfg.repo, &pw_cfg.tag, pw_dir, root)?;
     git::apply_patches("pw-setup", &patches, pw_dir)?;
-
-    println!("[pw-setup] npm ci");
-    run_checked("pw-setup", "npm", &["ci"], pw_dir)?;
-    println!("[pw-setup] npm run build");
-    run_checked("pw-setup", "npm", &["run", "build"], pw_dir)?;
+    node::npm_ci("pw-setup", pw_dir)?;
+    node::npm_run("pw-setup", "build", pw_dir)?;
 
     stamp::write(pw_dir, &expected)?;
     println!(
