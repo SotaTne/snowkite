@@ -59,9 +59,23 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
     /// Navigate to `url`, following redirects while syncing cookies via `self.state`,
     /// then boot a live [`Page`] and execute classic `<script>` elements in HTML order.
     pub async fn goto(&mut self, url: &str) -> RuntimeResult<Page> {
+        self.goto_with_init_script(url, None).await
+    }
+
+    /// Like [`Self::goto`], but optionally evaluates `init_script` after `dom-shim`
+    /// bootstrap and before any `<script>` elements in the document execute.
+    pub async fn goto_with_init_script(
+        &mut self,
+        url: &str,
+        init_script: Option<&str>,
+    ) -> RuntimeResult<Page> {
         let target = Url::parse(url)?;
         let walk = walk_redirects(target, self.state.cookies_mut(), &self.transport).await?;
         let mut page = Page::init_with_state(walk.final_url, &walk.body, &self.state)?;
+
+        if let Some(script) = init_script {
+            page.eval_to_string(script)?;
+        }
 
         let scripts = order_for_execution(scan_classic_scripts(&walk.body, page.url()));
         for script in scripts {
