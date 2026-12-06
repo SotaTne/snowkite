@@ -58,6 +58,10 @@ impl<S: StateProvider> Browser<S> {
         &mut self.state
     }
 
+    pub(crate) fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     /// Navigate to `url`, following redirects while syncing cookies via `self.state`,
     /// then boot a live [`Page`].
     pub async fn goto(&mut self, url: &str) -> RuntimeResult<Page> {

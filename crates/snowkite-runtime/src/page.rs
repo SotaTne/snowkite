@@ -155,6 +155,10 @@ impl Page {
         self.runtime.take_unhandled_rejections()
     }
 
+    pub(crate) fn runtime_mut(&mut self) -> &mut JsRuntime {
+        &mut self.runtime
+    }
+
     /// Execute all inline classic `<script>` elements in `html` in document order.
     fn run_inline_scripts(&mut self, html: &str) -> RuntimeResult<()> {
         let sources: Vec<String> = scan_classic_scripts(html, &self.url)
