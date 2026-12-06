@@ -5,8 +5,7 @@
 //! source of truth for the host event loop.
 
 use std::cell::RefCell;
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 const MAX_UNCLAMPED_NESTING: u32 = 5;
@@ -32,15 +31,16 @@ pub(crate) struct DueTimer {
     pub nesting: u32,
 }
 
-/// Priority-queue timer scheduler with a monotonic virtual millisecond clock.
+/// Ordered timer scheduler with a monotonic virtual millisecond clock.
 #[derive(Debug)]
 pub(crate) struct TimerQueue {
     clock_ms: u64,
     next_id: u32,
     active_nesting: u32,
     entries: HashMap<u32, TimerEntry>,
-    /// Min-heap of `(due_ms, id)` for earliest-deadline-first, FIFO tie-breaking.
-    heap: BinaryHeap<Reverse<(u64, u32)>>,
+    /// Ordered `(due_ms, id)` set for earliest-deadline-first, FIFO tie-breaking,
+    /// and immediate O(log N) removal on `clear()` (no stale entries on debounce loops).
+    ordered: BTreeSet<(u64, u32)>,
 }
 
 impl Default for TimerQueue {
@@ -50,7 +50,7 @@ impl Default for TimerQueue {
             next_id: 1,
             active_nesting: 0,
             entries: HashMap::new(),
-            heap: BinaryHeap::new(),
+            ordered: BTreeSet::new(),
         }
     }
 }
@@ -80,39 +80,40 @@ impl TimerQueue {
                 nesting,
             },
         );
-        self.heap.push(Reverse((due_ms, id)));
+        self.ordered.insert((due_ms, id));
         id
     }
 
-    /// Cancel a timer by ID (no-op if unknown or already fired).
+    /// Cancel a timer by ID immediately (no-op if unknown or already fired).
     pub(crate) fn clear(&mut self, id: u32) {
-        self.entries.remove(&id);
+        if let Some(entry) = self.entries.remove(&id) {
+            self.ordered.remove(&(entry.due_ms, id));
+        }
     }
 
     /// Remaining milliseconds until the earliest live timer, or `None` if idle.
-    pub(crate) fn next_delay_ms(&mut self) -> Option<u64> {
-        self.prune_stale_top();
-        let Reverse((due_ms, _)) = self.heap.peek()?;
+    pub(crate) fn next_delay_ms(&self) -> Option<u64> {
+        let &(due_ms, _) = self.ordered.first()?;
         Some(due_ms.saturating_sub(self.clock_ms))
     }
 
     /// Pop the earliest timer with `due_ms <= end_ms`, advancing `self.clock_ms`
     /// to its `due_ms` and rescheduling repeating intervals before returning.
     fn pop_next_due_before(&mut self, end_ms: u64) -> Option<DueTimer> {
-        self.prune_stale_top();
-        let Reverse((due_ms, _)) = *self.heap.peek()?;
+        let &(due_ms, _) = self.ordered.first()?;
         if due_ms > end_ms {
             return None;
         }
+        let (_, id) = self.ordered.pop_first()?;
         self.set_clock_ms(due_ms);
-        let Reverse((_, id)) = self.heap.pop()?;
+
         let entry = self.entries.get_mut(&id)?;
         let nesting = entry.nesting;
 
         if let Some(interval) = entry.interval_ms {
             let next_due = self.clock_ms.saturating_add(interval);
             entry.due_ms = next_due;
-            self.heap.push(Reverse((next_due, id)));
+            self.ordered.insert((next_due, id));
             Some(DueTimer {
                 id,
                 keep_callback: true,
@@ -125,17 +126,6 @@ impl TimerQueue {
                 keep_callback: false,
                 nesting,
             })
-        }
-    }
-
-    fn prune_stale_top(&mut self) {
-        while let Some(&Reverse((due_ms, id))) = self.heap.peek() {
-            match self.entries.get(&id) {
-                Some(entry) if entry.due_ms == due_ms => break,
-                _ => {
-                    self.heap.pop();
-                }
-            }
         }
     }
 }
@@ -229,7 +219,8 @@ mod tests {
         .unwrap();
         assert_eq!(fired, 2);
         assert_eq!(seen, vec![first, second]);
-        assert_eq!(timers.borrow_mut().next_delay_ms(), Some(25));
+        assert_eq!(timers.borrow().next_delay_ms(), Some(25));
+        assert_eq!(timers.borrow().ordered.len(), 1);
 
         let fired = advance::<()>(&timers, 25, 10, |due| {
             seen.push(due.id);
@@ -238,7 +229,8 @@ mod tests {
         .unwrap();
         assert_eq!(fired, 1);
         assert_eq!(seen, vec![first, second, late]);
-        assert_eq!(timers.borrow_mut().next_delay_ms(), None);
+        assert_eq!(timers.borrow().next_delay_ms(), None);
+        assert!(timers.borrow().ordered.is_empty());
 
         // Runaway interval is bounded by max_tasks.
         timers.borrow_mut().schedule(1.0, true);
@@ -263,7 +255,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fired, 2);
-        assert_eq!(timers.borrow_mut().next_delay_ms(), None);
+        assert_eq!(timers.borrow().next_delay_ms(), None);
+        assert!(timers.borrow().ordered.is_empty());
 
         // Callback error restores active_nesting to 0 via NestingGuard.
         timers.borrow_mut().schedule(0.0, false);
@@ -274,6 +267,6 @@ mod tests {
         // Nesting > 5 clamps 0ms delay to 4ms per WHATWG HTML spec.
         timers.borrow_mut().active_nesting = 5;
         timers.borrow_mut().schedule(0.0, false);
-        assert_eq!(timers.borrow_mut().next_delay_ms(), Some(4));
+        assert_eq!(timers.borrow().next_delay_ms(), Some(4));
     }
 }

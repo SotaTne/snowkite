@@ -101,7 +101,7 @@ impl JsRuntime {
     /// Return the remaining delay in milliseconds until the earliest pending timer,
     /// or `None` if idle (pure Rust O(1) check, never enters V8).
     pub fn next_timer_delay_ms(&self) -> Option<u64> {
-        self.timers().borrow_mut().next_delay_ms()
+        self.timers().borrow().next_delay_ms()
     }
 
     /// Deterministically advance this runtime's virtual timer clock by `delta_ms`,
