@@ -376,6 +376,18 @@ impl JsRuntime {
         self.unhandled_rejections.drain()
     }
 
+    /// Evaluate a classic JavaScript script and return its typed [`crate::JsValue`].
+    pub fn eval(&mut self, source: &str) -> Result<crate::JsValue, EvalError> {
+        self.with_scope(|tc| {
+            let code = v8::String::new(tc, source)
+                .ok_or_else(|| EvalError::message("failed to allocate V8 source string"))?;
+            let result = v8::Script::compile(tc, code, None)
+                .and_then(|script| script.run(tc))
+                .ok_or_else(|| extract_exception(tc))?;
+            Ok(crate::JsValue::from_v8(tc, result))
+        })
+    }
+
     /// Evaluate a classic JavaScript script and return its stringified result.
     pub fn eval_to_string(&mut self, source: &str) -> Result<String, EvalError> {
         self.with_scope(|tc| {

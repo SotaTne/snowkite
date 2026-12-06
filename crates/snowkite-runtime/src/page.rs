@@ -147,6 +147,10 @@ impl Page {
         self.runtime.dom()
     }
 
+    pub fn eval(&mut self, source: &str) -> RuntimeResult<snowkite_v8::JsValue> {
+        Ok(self.runtime.eval(source)?)
+    }
+
     pub fn eval_to_string(&mut self, source: &str) -> RuntimeResult<String> {
         Ok(self.runtime.eval_to_string(source)?)
     }
