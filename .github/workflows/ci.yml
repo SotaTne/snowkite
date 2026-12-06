@@ -21,7 +21,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
       - name: Verify workflow lockfile
         env:
@@ -34,12 +34,12 @@ jobs:
     name: xtask (fmt / nextest / clippy)
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
       - name: Setup Rust toolchain
         run: rustup show active-toolchain
 
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.90.15
         with:
           tool: cargo-nextest, mold
 
@@ -61,12 +61,12 @@ jobs:
     name: Native build (kitesurf-core)
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
       - name: Setup Rust toolchain
         run: rustup show active-toolchain
 
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.90.15
         with:
           tool: cargo-nextest, mold
 
@@ -74,7 +74,7 @@ jobs:
       # Keyed on upstream.lock + patches/** so comment edits in upstream.toml do not bust the cache.
       - name: Cache upstream sync (.xtask-cache & vendor)
         id: upstream-cache
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v6.1.0
         with:
           path: |
             .xtask-cache
@@ -95,7 +95,7 @@ jobs:
       # which rust-cache prunes. Placed AFTER rust-cache so post-job saves gn_out BEFORE cleanup.
       - name: Cache rusty_v8 static library
         id: rusty-v8-cache
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v6.1.0
         with:
           path: target/ci/build/gn_out
           key: rusty-v8-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
@@ -105,7 +105,7 @@ jobs:
         run: rm -rf target/ci/build/v8
 
       # Layer 3: Content-addressed rustc compilation cache (survives vendor/ mtime changes).
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Verify upstream.lock
         run: cargo xtask lock --check
