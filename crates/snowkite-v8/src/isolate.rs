@@ -133,8 +133,8 @@ impl JsRuntime {
         Ok(out)
     }
 
-    /// Invoke `globalThis[fn_name](core, opts)` and retain the returned hooks object
-    /// privately on this runtime (invisible to page scripts).
+    /// Invoke `globalThis[fn_name](core, opts)`, validate every [`crate::host_contract::RuntimeHook`]
+    /// is present as a function, and retain the returned hooks object privately on this runtime.
     pub(crate) fn bootstrap_dom_shim(
         &mut self,
         fn_name: &str,
@@ -159,18 +159,34 @@ impl JsRuntime {
                 .ok_or_else(|| extract_exception(tc))?;
             let hooks_obj = v8::Local::<v8::Object>::try_from(ret)
                 .map_err(|_| EvalError::message(format!("`{fn_name}` did not return hooks")))?;
+
+            for &hook in crate::host_contract::RuntimeHook::ALL {
+                let name = hook.name();
+                let hk = v8::String::new(tc, name)
+                    .ok_or_else(|| EvalError::message("failed to allocate hook key"))?;
+                let hv = hooks_obj
+                    .get(tc, hk.into())
+                    .ok_or_else(|| EvalError::message(format!("missing runtime hook `{name}`")))?;
+                v8::Local::<v8::Function>::try_from(hv).map_err(|_| {
+                    EvalError::message(format!("runtime hook `{name}` is not a function"))
+                })?;
+            }
+
             Ok(v8::Global::new(tc, hooks_obj))
         })?;
         self.v8.hooks = Some(hooks);
         Ok(())
     }
 
-    pub(crate) fn call_hook_string_vec(&mut self, method: &str) -> Result<Vec<String>, EvalError> {
+    pub(crate) fn call_hook_string_vec(
+        &mut self,
+        hook: crate::host_contract::RuntimeHook,
+    ) -> Result<Vec<String>, EvalError> {
         let Some(hooks) = self.v8.hooks.clone() else {
             return Ok(Vec::new());
         };
         self.with_scope(|tc| {
-            let ret = invoke_hook(tc, &hooks, method, &[])?;
+            let ret = invoke_hook(tc, &hooks, hook.name(), &[])?;
             let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
                 return Ok(Vec::new());
             };
@@ -187,13 +203,13 @@ impl JsRuntime {
 
     pub(crate) fn call_hook_string_tuples(
         &mut self,
-        method: &str,
+        hook: crate::host_contract::RuntimeHook,
     ) -> Result<Vec<[String; 4]>, EvalError> {
         let Some(hooks) = self.v8.hooks.clone() else {
             return Ok(Vec::new());
         };
         self.with_scope(|tc| {
-            let ret = invoke_hook(tc, &hooks, method, &[])?;
+            let ret = invoke_hook(tc, &hooks, hook.name(), &[])?;
             let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
                 return Ok(Vec::new());
             };
@@ -218,7 +234,7 @@ impl JsRuntime {
 
     pub(crate) fn call_hook_with_string(
         &mut self,
-        method: &str,
+        hook: crate::host_contract::RuntimeHook,
         arg: &str,
     ) -> Result<(), EvalError> {
         let Some(hooks) = self.v8.hooks.clone() else {
@@ -227,7 +243,7 @@ impl JsRuntime {
         self.with_scope(|tc| {
             let v8_arg = v8::String::new(tc, arg)
                 .ok_or_else(|| EvalError::message("failed to allocate V8 hook argument"))?;
-            invoke_hook(tc, &hooks, method, &[v8_arg.into()])?;
+            invoke_hook(tc, &hooks, hook.name(), &[v8_arg.into()])?;
             Ok(())
         })
     }
@@ -243,9 +259,37 @@ impl JsRuntime {
         self.with_scope(|tc| {
             let v8_id = v8::Integer::new_from_unsigned(tc, id);
             let v8_keep = v8::Boolean::new(tc, keep_callback);
-            invoke_hook(tc, &hooks, "invokeTimer", &[v8_id.into(), v8_keep.into()])?;
+            invoke_hook(
+                tc,
+                &hooks,
+                crate::host_contract::RuntimeHook::InvokeTimer.name(),
+                &[v8_id.into(), v8_keep.into()],
+            )?;
             Ok(())
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn runtime_hook_names(&mut self) -> Vec<String> {
+        let Some(hooks) = self.v8.hooks.clone() else {
+            return Vec::new();
+        };
+        self.with_scope(|tc| {
+            let hooks_obj = v8::Local::new(tc, &hooks);
+            let Some(names) = hooks_obj.get_own_property_names(tc, Default::default()) else {
+                return Ok(Vec::new());
+            };
+            let out = (0..names.length())
+                .filter_map(|i| {
+                    names
+                        .get_index(tc, i)
+                        .and_then(|v| v.to_string(tc))
+                        .map(|s| s.to_rust_string_lossy(tc))
+                })
+                .collect();
+            Ok(out)
+        })
+        .unwrap_or_default()
     }
 
     pub(crate) fn timers(&self) -> &TimerQueueHandle {

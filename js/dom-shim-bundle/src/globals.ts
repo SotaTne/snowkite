@@ -1,0 +1,64 @@
+// Shared bootstrap context and global-property installer for Snowkite's Web API modules.
+
+export interface BootstrapOpts {
+  pageUrl: string;
+  initialCookieString?: string;
+  initialLocalStorage?: ReadonlyArray<readonly [string, string]>;
+  initialSessionStorage?: ReadonlyArray<readonly [string, string]>;
+}
+
+/** Private Rust host callbacks injected into `bootstrapDom` (never exposed on `globalThis`). */
+export interface HostCore {
+  scheduleTimer: (delayMs: number, repeat: boolean) => number;
+  clearTimer: (id: number) => void;
+  [key: string]: unknown;
+}
+
+/** Unified context passed to every `install*` Web API extension during isolate boot. */
+export interface BootstrapContext {
+  global: Record<string, unknown>;
+  core: HostCore;
+  opts: BootstrapOpts;
+}
+
+export interface DefineGlobalsOptions {
+  enumerable?: boolean | ((key: string) => boolean);
+  /** Also mirror onto `global.window` when it is a distinct object (default: true). */
+  mirrorWindow?: boolean;
+}
+
+/**
+ * Define Web API properties onto `global` (and `global.window` if distinct),
+ * skipping any non-configurable built-ins without throwing.
+ */
+export function defineGlobals(
+  global: Record<string, unknown>,
+  entries: Record<string, unknown>,
+  options: DefineGlobalsOptions = {},
+): void {
+  const { enumerable = true, mirrorWindow = true } = options;
+  const targets: Record<string, unknown>[] = [global];
+
+  if (mirrorWindow) {
+    const win = global.window;
+    if (win && typeof win === "object" && win !== global) {
+      targets.push(win as Record<string, unknown>);
+    }
+  }
+
+  for (const target of targets) {
+    for (const [key, value] of Object.entries(entries)) {
+      const isEnumerable = typeof enumerable === "function" ? enumerable(key) : enumerable;
+      try {
+        Object.defineProperty(target, key, {
+          value,
+          configurable: true,
+          writable: true,
+          enumerable: isEnumerable,
+        });
+      } catch {
+        // Skip non-configurable built-in globals or proxy traps.
+      }
+    }
+  }
+}

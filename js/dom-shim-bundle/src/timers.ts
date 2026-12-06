@@ -2,10 +2,7 @@
 // JS only holds `id -> callback` closures; all clocks, ordering, clamping,
 // and cancellation live in Rust (`crates/snowkite-v8/src/timers.rs`).
 
-export interface HostTimerCore {
-  scheduleTimer: (delayMs: number, repeat: boolean) => number;
-  clearTimer: (id: number) => void;
-}
+import { defineGlobals, type BootstrapContext } from "./globals.ts";
 
 export type InvokeTimerHook = (id: number, keepCallback: boolean) => void;
 
@@ -24,10 +21,8 @@ function toCallback(handler: unknown, args: unknown[]): (() => void) | null {
   };
 }
 
-export function installTimers(
-  target: Record<string, unknown>,
-  core: HostTimerCore,
-): InvokeTimerHook {
+export function installTimers(ctx: BootstrapContext): { invokeTimer: InvokeTimerHook } {
+  const { core, global } = ctx;
   const callbacks = new Map<number, () => void>();
 
   function schedule(handler: unknown, delay: unknown, args: unknown[], repeat: boolean): number {
@@ -49,49 +44,25 @@ export function installTimers(
     }
   }
 
-  const bindings: Record<string, unknown> = {
+  defineGlobals(global, {
     setTimeout: (handler: unknown, delay?: unknown, ...args: unknown[]) =>
       schedule(handler, delay, args, false),
     clearTimeout: clear,
     setInterval: (handler: unknown, delay?: unknown, ...args: unknown[]) =>
       schedule(handler, delay, args, true),
     clearInterval: clear,
-  };
+  });
 
-  for (const [name, fn] of Object.entries(bindings)) {
-    Object.defineProperty(target, name, {
-      value: fn,
-      configurable: true,
-      writable: true,
-      enumerable: true,
-    });
-  }
-
-  const win = target.window;
-  if (win && typeof win === "object" && win !== target) {
-    const winObj = win as Record<string, unknown>;
-    for (const [name, fn] of Object.entries(bindings)) {
-      try {
-        Object.defineProperty(winObj, name, {
-          value: fn,
-          configurable: true,
-          writable: true,
-          enumerable: true,
-        });
-      } catch {
-        // Ignore non-configurable properties on window proxy.
+  return {
+    invokeTimer(id: number, keepCallback: boolean): void {
+      const fn = callbacks.get(id);
+      if (!fn) {
+        return;
       }
-    }
-  }
-
-  return function invokeTimer(id: number, keepCallback: boolean): void {
-    const fn = callbacks.get(id);
-    if (!fn) {
-      return;
-    }
-    if (!keepCallback) {
-      callbacks.delete(id);
-    }
-    fn();
+      if (!keepCallback) {
+        callbacks.delete(id);
+      }
+      fn();
+    },
   };
 }

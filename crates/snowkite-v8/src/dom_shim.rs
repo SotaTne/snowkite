@@ -4,9 +4,8 @@ use kitesurf_core::DomHandle;
 use snowkite_state::StorageKind;
 
 use crate::error::EvalError;
+use crate::host_contract::{RuntimeHook, BOOTSTRAP_HOOK};
 use crate::isolate::JsRuntime;
-
-const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
 
 /// A single mutation recorded from JS `localStorage` / `sessionStorage`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,17 +70,17 @@ impl JsRuntime {
 
     /// Drain raw `document.cookie = "..."` writes queued by page scripts.
     pub fn drain_cookie_writes(&mut self) -> Result<Vec<String>, EvalError> {
-        self.call_hook_string_vec("drainCookieWrites")
+        self.call_hook_string_vec(RuntimeHook::DrainCookieWrites)
     }
 
     /// Replace the script-visible `document.cookie` snapshot inside `dom-shim`.
     pub fn set_cookie_string(&mut self, cookie_string: &str) -> Result<(), EvalError> {
-        self.call_hook_with_string("setCookieString", cookie_string)
+        self.call_hook_with_string(RuntimeHook::SetCookieString, cookie_string)
     }
 
     /// Drain Web Storage mutations recorded from `localStorage` / `sessionStorage`.
     pub fn drain_storage_ops(&mut self) -> Result<Vec<JsStorageOp>, EvalError> {
-        let raw_ops = self.call_hook_string_tuples("drainStorageOps")?;
+        let raw_ops = self.call_hook_string_tuples(RuntimeHook::DrainStorageOps)?;
         let mut ops = Vec::with_capacity(raw_ops.len());
         for [area_str, op_str, key, value] in raw_ops {
             let kind = match area_str.as_str() {
