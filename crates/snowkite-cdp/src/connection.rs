@@ -343,6 +343,23 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         .map_err(|e| CdpError::server(e.to_string()))?;
         Ok(page)
     }
+
+    pub(crate) async fn load_html(&mut self, base_url: &str, html: &str) -> Result<Page, CdpError> {
+        let mut page = self
+            .browser
+            .load_html(base_url, html)
+            .await
+            .map_err(|e| CdpError::server(e.to_string()))?;
+        run_until_idle(
+            &mut self.browser,
+            &self.clock,
+            &mut page,
+            self.event_loop_options,
+        )
+        .await
+        .map_err(|e| CdpError::server(e.to_string()))?;
+        Ok(page)
+    }
 }
 
 #[cfg(test)]
