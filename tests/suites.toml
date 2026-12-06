@@ -1,0 +1,5 @@
+# External test suite configuration for `cargo suite`.
+
+[pw]
+repo = "https://github.com/microsoft/playwright.git"
+tag = "v1.62.0"

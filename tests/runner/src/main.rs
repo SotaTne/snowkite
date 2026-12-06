@@ -3,14 +3,14 @@
 mod actions;
 mod cli;
 mod commands;
-mod paths;
+mod config;
 
 use std::process::ExitCode;
 
 use clap::Parser;
 
 use crate::cli::{Cli, Command};
-use crate::paths::SuitePaths;
+use crate::config::SuiteConfig;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -25,8 +25,8 @@ async fn main() -> ExitCode {
 }
 
 async fn dispatch(cli: Cli) -> Result<ExitCode, String> {
-    let paths = SuitePaths::discover()?;
+    let cfg = SuiteConfig::load()?;
     match cli.command {
-        Command::Pw(args) => commands::pw::run(&paths, args).await,
+        Command::Pw(args) => commands::pw::run(&cfg, args).await,
     }
 }

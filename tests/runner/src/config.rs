@@ -1,25 +1,52 @@
-//! Centralized repository, vendor metadata, and cache path resolution for test suites.
+//! Suite manifest (`tests/suites.toml`) and centralized repository/cache path resolution.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Resolved paths shared across all suite commands (`pw`, `wpt`, `pptr`, ...).
-#[derive(Debug, Clone)]
-pub struct SuitePaths {
-    repo_root: PathBuf,
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SuitesManifest {
+    pub pw: PwSuiteConfig,
 }
 
-impl SuitePaths {
-    pub fn discover() -> Result<Self, String> {
+#[derive(Debug, Clone, Deserialize)]
+pub struct PwSuiteConfig {
+    pub repo: String,
+    pub tag: String,
+}
+
+/// Resolved repository paths and parsed `tests/suites.toml` manifest shared across commands.
+#[derive(Debug, Clone)]
+pub struct SuiteConfig {
+    repo_root: PathBuf,
+    manifest: SuitesManifest,
+}
+
+impl SuiteConfig {
+    pub fn load() -> Result<Self, String> {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(Path::parent)
             .map(Path::to_path_buf)
             .ok_or_else(|| "failed to resolve Snowkite repository root".to_string())?;
-        Ok(Self { repo_root })
+        let manifest_path = repo_root.join("tests/suites.toml");
+        let raw = fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("failed to read {}: {e}", manifest_path.display()))?;
+        let manifest: SuitesManifest = toml::from_str(&raw)
+            .map_err(|e| format!("failed to parse {}: {e}", manifest_path.display()))?;
+        Ok(Self {
+            repo_root,
+            manifest,
+        })
     }
 
     pub fn repo_root(&self) -> &Path {
         &self.repo_root
+    }
+
+    pub fn pw(&self) -> &PwSuiteConfig {
+        &self.manifest.pw
     }
 
     /// Upstream read-only metadata directory under `vendor/tests/<suite>`.
@@ -44,5 +71,17 @@ impl SuitePaths {
         self.repo_root
             .join("tests/.cache")
             .join(format!("{suite}-results"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_repo_suites_toml() {
+        let cfg = SuiteConfig::load().unwrap();
+        assert!(!cfg.pw().repo.is_empty());
+        assert!(!cfg.pw().tag.is_empty());
     }
 }

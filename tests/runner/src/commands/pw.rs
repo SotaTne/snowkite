@@ -12,10 +12,7 @@ use crate::actions::process::run_checked;
 use crate::actions::server::RunningServer;
 use crate::actions::stamp;
 use crate::cli::PwArgs;
-use crate::paths::SuitePaths;
-
-const PW_REPO: &str = "https://github.com/microsoft/playwright.git";
-const PW_TAG: &str = "v1.62.0";
+use crate::config::{PwSuiteConfig, SuiteConfig};
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct PwStamp {
@@ -88,11 +85,17 @@ struct ReportResult {
     status: String,
 }
 
-pub async fn run(paths: &SuitePaths, args: PwArgs) -> Result<ExitCode, String> {
-    let pw_dir = paths.cache_dir("playwright", Some("SNOWKITE_PW_DIR"));
-    let vendor_pw = paths.vendor_suite_dir("pw");
+pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
+    let pw_dir = cfg.cache_dir("playwright", Some("SNOWKITE_PW_DIR"));
+    let vendor_pw = cfg.vendor_suite_dir("pw");
     let patch_dir = vendor_pw.join("patches");
-    let skipped = ensure_setup(paths.repo_root(), &pw_dir, &patch_dir, args.force_setup)?;
+    let skipped = ensure_setup(
+        cfg.repo_root(),
+        cfg.pw(),
+        &pw_dir,
+        &patch_dir,
+        args.force_setup,
+    )?;
 
     if args.setup_only {
         let state = if skipped { "up to date" } else { "complete" };
@@ -109,7 +112,7 @@ pub async fn run(paths: &SuitePaths, args: PwArgs) -> Result<ExitCode, String> {
         return Err("no allow-listed Playwright specs matched selection".to_string());
     }
 
-    let out_dir = paths.results_dir("pw");
+    let out_dir = cfg.results_dir("pw");
     fs::create_dir_all(&out_dir)
         .map_err(|e| format!("failed to create {}: {e}", out_dir.display()))?;
     let json_out = out_dir.join("report.json");
@@ -187,10 +190,16 @@ fn list_patches(patch_dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(patches)
 }
 
-fn ensure_setup(root: &Path, pw_dir: &Path, patch_dir: &Path, force: bool) -> Result<bool, String> {
+fn ensure_setup(
+    root: &Path,
+    pw_cfg: &PwSuiteConfig,
+    pw_dir: &Path,
+    patch_dir: &Path,
+    force: bool,
+) -> Result<bool, String> {
     let patches = list_patches(patch_dir)?;
     let expected = PwStamp {
-        tag: PW_TAG.to_string(),
+        tag: pw_cfg.tag.clone(),
         patches_sha256: stamp::hash_files(&patches)?,
     };
     let cli_path = pw_dir.join("packages/playwright/cli.js");
@@ -213,7 +222,9 @@ fn ensure_setup(root: &Path, pw_dir: &Path, patch_dir: &Path, force: bool) -> Re
     }
 
     println!(
-        "[pw-setup] cloning {PW_REPO} @ {PW_TAG} (depth=1) -> {}",
+        "[pw-setup] cloning {} @ {} (depth=1) -> {}",
+        pw_cfg.repo,
+        pw_cfg.tag,
         pw_dir.display()
     );
     run_checked(
@@ -223,9 +234,9 @@ fn ensure_setup(root: &Path, pw_dir: &Path, patch_dir: &Path, force: bool) -> Re
             "clone",
             "--depth=1",
             "--branch",
-            PW_TAG,
+            &pw_cfg.tag,
             "--single-branch",
-            PW_REPO,
+            &pw_cfg.repo,
             &pw_dir.to_string_lossy(),
         ],
         root,
@@ -250,7 +261,8 @@ fn ensure_setup(root: &Path, pw_dir: &Path, patch_dir: &Path, force: bool) -> Re
 
     stamp::write(pw_dir, &expected)?;
     println!(
-        "[pw-setup] ready: playwright {PW_TAG} in {}",
+        "[pw-setup] ready: playwright {} in {}",
+        pw_cfg.tag,
         pw_dir.display()
     );
     Ok(false)

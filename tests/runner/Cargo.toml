@@ -16,6 +16,7 @@ snowkite-io-std = { path = "../../crates/snowkite-io-std" }
 snowkite-runtime = { path = "../../crates/snowkite-runtime" }
 snowkite-state-std = { path = "../../crates/snowkite-state-std" }
 tokio = { version = "1", features = ["macros", "process", "rt", "sync"] }
+toml = "0.8"
 
 [lints]
 workspace = true
