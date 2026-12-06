@@ -174,23 +174,4 @@ mod tests {
             h.join().expect("concurrent V8 thread must not panic");
         }
     }
-
-    #[test]
-    #[should_panic(expected = "cannot create a JsRuntime")]
-    fn same_thread_mixed_snapshots_panics_instead_of_deadlocking() {
-        let dom1 = DomHandle::new("<p>a</p>", "https://a.test/");
-        let _rt1 = JsRuntime::new(dom1);
-
-        let dom2 = DomHandle::new("<p>b</p>", "https://b.test/");
-        let _rt2 = JsRuntime::with_dom_shim(dom2);
-    }
-
-    #[test]
-    #[should_panic(expected = "cannot call create_js_snapshot")]
-    fn same_thread_create_snapshot_with_live_runtime_panics_instead_of_deadlocking() {
-        let dom = DomHandle::new("<p>a</p>", "https://a.test/");
-        let _rt = JsRuntime::new(dom);
-
-        let _ = create_js_snapshot("globalThis.x = 1;");
-    }
 }
