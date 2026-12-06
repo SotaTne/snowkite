@@ -1,6 +1,7 @@
 // Declarative per-isolate bootstrap wiring: connects Kitesurf's `dom-shim` and
 // Snowkite's Web API extensions to the private Rust `core` / `hooks` channel.
 
+import { installDocumentWrite } from "./document-write.ts";
 import { installFetch, type RejectFetchHook, type ResolveFetchHook } from "./fetch.ts";
 import {
   defineGlobals,
@@ -71,6 +72,7 @@ export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
     // 2. Compose Snowkite Web API extensions via the unified `BootstrapContext`.
     const ctx: BootstrapContext = { global, core, opts };
     installWindowGlobals(ctx);
+    installDocumentWrite(ctx);
     return {
       drainCookieWrites: bag.drainCookieWrites,
       setCookieString: bag.setCookieString,

@@ -319,6 +319,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let eval_res = page.eval_with_object_id(&params.expression, retain);
         let _ = page.sync_state(self.browser.state_mut());
         self.flush_console_events(idx, session_id, events);
+        self.flush_document_closed_events(idx, session_id, events);
         Ok(self.format_eval_result(eval_res, params.return_by_value))
     }
 
@@ -361,6 +362,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         );
         let _ = page.sync_state(self.browser.state_mut());
         self.flush_console_events(idx, session_id, events);
+        self.flush_document_closed_events(idx, session_id, events);
         Ok(self.format_eval_result(eval_res, params.return_by_value))
     }
 
@@ -398,6 +400,42 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
                 sid.clone(),
             ));
         }
+    }
+
+    fn flush_document_closed_events(
+        &self,
+        idx: usize,
+        session_id: Option<&str>,
+        events: &mut Vec<CdpEvent>,
+    ) {
+        let target = &self.targets[idx];
+        let Some(page) = target.page.as_ref() else {
+            return;
+        };
+        if !page.take_document_closed() || !target.page_events_enabled {
+            return;
+        }
+        let sid = session_id.map(str::to_owned);
+        let ts = self.clock.now_ms() as f64 / 1000.0;
+        if target.lifecycle_events_enabled {
+            for phase in ["DOMContentLoaded", "load"] {
+                events.push(CdpEvent::new(
+                    CdpEventName::LifecycleEvent,
+                    json!({
+                        "frameId": target.frame_id,
+                        "loaderId": target.loader_id,
+                        "name": phase,
+                        "timestamp": ts,
+                    }),
+                    sid.clone(),
+                ));
+            }
+        }
+        events.push(CdpEvent::new(
+            CdpEventName::LoadEventFired,
+            json!({ "timestamp": ts }),
+            sid,
+        ));
     }
 
     fn format_eval_result(
@@ -542,5 +580,121 @@ mod tests {
         assert_eq!(console_events[1].params["type"], "warning");
         assert_eq!(console_events[1].params["args"][0]["value"], "hi");
         assert_eq!(console_events[1].params["args"][1]["value"], 42);
+    }
+
+    #[tokio::test]
+    async fn document_open_write_close_emits_console_and_lifecycle_events() {
+        let browser = Browser::new(MemoryStateProvider::new(), DummyTransport);
+        let mut conn = CdpConnection::new(browser, TokioClock::new());
+
+        let target_out = conn
+            .handle_request(CdpRequest {
+                id: 1,
+                method: "Target.createTarget".into(),
+                params: json!({ "url": "about:blank" }),
+                session_id: None,
+            })
+            .await;
+        let target_id = target_out
+            .into_iter()
+            .find_map(|o| match o {
+                CdpOutgoing::Response(r) => r
+                    .result
+                    .and_then(|v| v["targetId"].as_str().map(str::to_owned)),
+                _ => None,
+            })
+            .unwrap();
+
+        let attach_out = conn
+            .handle_request(CdpRequest {
+                id: 2,
+                method: "Target.attachToTarget".into(),
+                params: json!({ "targetId": target_id, "flatten": true }),
+                session_id: None,
+            })
+            .await;
+        let session_id = attach_out
+            .into_iter()
+            .find_map(|o| match o {
+                CdpOutgoing::Response(r) => r
+                    .result
+                    .and_then(|v| v["sessionId"].as_str().map(str::to_owned)),
+                _ => None,
+            })
+            .unwrap();
+
+        for (id, method, params) in [
+            (3, "Page.enable", json!({})),
+            (
+                4,
+                "Page.setLifecycleEventsEnabled",
+                json!({ "enabled": true }),
+            ),
+            (5, "Runtime.enable", json!({})),
+        ] {
+            let _ = conn
+                .handle_request(CdpRequest {
+                    id,
+                    method: method.into(),
+                    params,
+                    session_id: Some(session_id.clone()),
+                })
+                .await;
+        }
+
+        let eval_out = conn
+            .handle_request(CdpRequest {
+                id: 6,
+                method: "Runtime.evaluate".into(),
+                params: json!({
+                    "expression": r#"
+                        document.open();
+                        console.debug('pw-tag');
+                        document.write('<!doctype html><html><body><div id="app">Loaded</div><script>window.__ran = 7;</script></body></html>');
+                        document.close();
+                    "#
+                }),
+                session_id: Some(session_id.clone()),
+            })
+            .await;
+
+        let methods: Vec<String> = eval_out
+            .iter()
+            .filter_map(|o| match o {
+                CdpOutgoing::Event(ev) => Some(ev.method.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            methods,
+            vec![
+                "Runtime.consoleAPICalled",
+                "Page.lifecycleEvent",
+                "Page.lifecycleEvent",
+                "Page.loadEventFired",
+            ]
+        );
+
+        let verify_out = conn
+            .handle_request(CdpRequest {
+                id: 7,
+                method: "Runtime.evaluate".into(),
+                params: json!({
+                    "expression": "document.getElementById('app').textContent + ':' + window.__ran",
+                    "returnByValue": true
+                }),
+                session_id: Some(session_id),
+            })
+            .await;
+        let value = verify_out
+            .into_iter()
+            .find_map(|o| match o {
+                CdpOutgoing::Response(r) => r
+                    .result
+                    .and_then(|v| v["result"]["value"].as_str().map(str::to_owned)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(value, "Loaded:7");
     }
 }

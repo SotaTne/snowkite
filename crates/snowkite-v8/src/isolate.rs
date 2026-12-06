@@ -1,7 +1,7 @@
 //! V8 platform initialization, RAII isolate/context ownership, and scoped execution.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Once;
@@ -17,6 +17,19 @@ use crate::snapshot::DOM_SHIM_SNAPSHOT;
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
 use crate::timers::{TimerQueue, TimerQueueHandle};
 use crate::value::{JsCallArg, JsValue};
+
+#[derive(Clone, Default)]
+pub(crate) struct DocumentClosedFlag(Rc<Cell<bool>>);
+
+impl DocumentClosedFlag {
+    pub(crate) fn mark(&self) {
+        self.0.set(true);
+    }
+
+    pub(crate) fn take(&self) -> bool {
+        self.0.replace(false)
+    }
+}
 
 static V8_INIT: Once = Once::new();
 
@@ -66,6 +79,7 @@ pub struct JsRuntime {
     timers: TimerQueueHandle,
     fetches: FetchQueueHandle,
     console: ConsoleQueueHandle,
+    document_closed: DocumentClosedFlag,
     next_object_id: u64,
 }
 
@@ -104,6 +118,7 @@ impl JsRuntime {
         let timers = Rc::new(RefCell::new(TimerQueue::default()));
         let fetches = Rc::new(RefCell::new(FetchQueue::default()));
         let console = Rc::new(RefCell::new(ConsoleQueue::default()));
+        let document_closed = DocumentClosedFlag::default();
 
         let mut isolate = v8::Isolate::new(params);
         isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
@@ -113,6 +128,7 @@ impl JsRuntime {
         isolate.set_slot(Rc::clone(&timers));
         isolate.set_slot(Rc::clone(&fetches));
         isolate.set_slot(Rc::clone(&console));
+        isolate.set_slot(document_closed.clone());
 
         Self {
             v8: V8Context::new(isolate, snapshot_guard),
@@ -121,6 +137,7 @@ impl JsRuntime {
             timers,
             fetches,
             console,
+            document_closed,
             next_object_id: 1,
         }
     }
@@ -353,6 +370,10 @@ impl JsRuntime {
 
     pub(crate) fn console(&self) -> &ConsoleQueueHandle {
         &self.console
+    }
+
+    pub(crate) fn document_closed(&self) -> &DocumentClosedFlag {
+        &self.document_closed
     }
 
     /// Borrow the underlying `kitesurf_core::DomHandle`.

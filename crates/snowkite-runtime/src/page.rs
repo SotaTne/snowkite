@@ -112,6 +112,11 @@ impl Page {
         self.runtime.drain_console_messages()
     }
 
+    /// Return `true` if `document.close()` was called since the last check.
+    pub fn take_document_closed(&self) -> bool {
+        self.runtime.take_document_closed()
+    }
+
     /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`
     /// mutations back into `state` and refresh the script-visible `document.cookie`.
     pub fn sync_state<S: StateProvider>(&mut self, state: &mut S) -> RuntimeResult<()> {

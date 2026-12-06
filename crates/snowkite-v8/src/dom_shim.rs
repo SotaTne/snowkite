@@ -139,6 +139,11 @@ impl JsRuntime {
     pub fn drain_console_messages(&self) -> Vec<crate::console::ConsoleMessage> {
         self.console().borrow_mut().drain()
     }
+
+    /// Return `true` if `document.close()` was called since the last check.
+    pub fn take_document_closed(&self) -> bool {
+        self.document_closed().take()
+    }
 }
 
 #[cfg(test)]
