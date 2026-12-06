@@ -1,8 +1,10 @@
 //! Runtime-agnostic Chrome DevTools Protocol (CDP) core for Snowkite.
 //!
 //! Structured identically to Kitesurf's `cdp/` layout (`connection` + one
-//! module per CDP domain), with zero WebSocket or runtime coupling so every
-//! CDP flow can be tested in-memory over pluggable `HttpTransport` and `Clock`.
+//! module per CDP domain), with zero WebSocket or runtime coupling by default
+//! so every CDP flow can be tested in-memory over pluggable `HttpTransport`
+//! and `Clock`. Enable the `server` feature for the `tokio-tungstenite`
+//! WebSocket + `/json/version` discovery server.
 
 #![forbid(unsafe_code)]
 
@@ -11,7 +13,11 @@ mod connection;
 mod page;
 mod protocol;
 mod runtime;
+#[cfg(feature = "server")]
+mod server;
 mod target;
 
 pub use connection::CdpConnection;
 pub use protocol::{CdpError, CdpEvent, CdpEventName, CdpOutgoing, CdpRequest, CdpResponse};
+#[cfg(feature = "server")]
+pub use server::CdpServer;
