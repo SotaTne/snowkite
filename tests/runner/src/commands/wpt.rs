@@ -17,20 +17,58 @@ use crate::actions::{fs as xfs, git, specs};
 use crate::cli::WptArgs;
 use crate::config::{SuiteConfig, WptSuiteConfig};
 
+const WPT_INIT_HOOK_JS: &str = r#"(() => {
+  globalThis.__snowkite_wpt_result = null;
+  globalThis.__snowkite_wpt_hooked = false;
+  globalThis.__snowkite_wpt_on_complete = (tests, harness) => {
+    globalThis.__snowkite_wpt_result = {
+      has_harness: true,
+      harness_status: harness && typeof harness.status === "number" ? harness.status : -1,
+      harness_message: harness && harness.message != null ? String(harness.message) : null,
+      subtests: (tests || []).map((sub) => ({
+        name: String(sub.name ?? ""),
+        status: typeof sub.status === "number" ? sub.status : -1,
+        message: sub.message != null ? String(sub.message) : null,
+      })),
+    };
+  };
+  globalThis.__snowkite_wpt_attach = () => {
+    if (globalThis.__snowkite_wpt_hooked) return true;
+    const acc = globalThis.add_completion_callback;
+    if (typeof acc !== "function") return false;
+    try {
+      acc(globalThis.__snowkite_wpt_on_complete);
+      globalThis.__snowkite_wpt_hooked = true;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+})()"#;
+
+const WPT_DISPATCH_LOAD_JS: &str = r#"(() => {
+  globalThis.__snowkite_wpt_attach?.();
+  try {
+    if (typeof document !== "undefined" && typeof Event === "function") {
+      document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
+    }
+  } catch {}
+  try {
+    if (typeof window !== "undefined" && typeof Event === "function") {
+      window.dispatchEvent(new Event("load"));
+    }
+  } catch {}
+})()"#;
+
 const HARNESS_SCRAPE_JS: &str = r#"(() => {
-  const t = globalThis.tests;
-  if (!t || !Array.isArray(t.tests)) {
-    return JSON.stringify({ has_harness: false, harness_status: -1, harness_message: null, subtests: [] });
+  if (globalThis.__snowkite_wpt_result) {
+    return JSON.stringify(globalThis.__snowkite_wpt_result);
   }
   return JSON.stringify({
-    has_harness: true,
-    harness_status: t.status && typeof t.status.status === "number" ? t.status.status : -1,
-    harness_message: t.status && t.status.message != null ? String(t.status.message) : null,
-    subtests: t.tests.map((sub) => ({
-      name: String(sub.name ?? ""),
-      status: typeof sub.status === "number" ? sub.status : -1,
-      message: sub.message != null ? String(sub.message) : null,
-    })),
+    has_harness: false,
+    harness_status: -1,
+    harness_message: null,
+    subtests: [],
   });
 })()"#;
 
@@ -218,25 +256,41 @@ async fn run_single_test(url: &str, per_test_timeout: Duration) -> FileOutcome {
     let clock = TokioClock::new();
     let mut browser = Browser::new(MemoryStateProvider::new(), transport);
 
-    let mut page = match timeout(per_test_timeout, browser.goto(url)).await {
+    let mut page = match timeout(
+        per_test_timeout,
+        browser.goto_with_init_script(url, Some(WPT_INIT_HOOK_JS)),
+    )
+    .await
+    {
         Ok(Ok(page)) => page,
         Ok(Err(e)) => return FileOutcome::Error(first_line(&e.to_string())),
         Err(_) => return FileOutcome::Timeout,
     };
 
-    let options = EventLoopOptions {
-        timeout: Some(per_test_timeout),
-        ..Default::default()
-    };
-    match timeout(
-        per_test_timeout,
-        run_until_idle(&mut browser, &clock, &mut page, options),
-    )
-    .await
-    {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => return FileOutcome::Error(first_line(&e.to_string())),
-        Err(_) => return FileOutcome::Timeout,
+    if let Err(e) = page.eval_to_string(WPT_DISPATCH_LOAD_JS) {
+        return FileOutcome::Error(first_line(&e.to_string()));
+    }
+
+    let already_done = page
+        .eval_to_string("Boolean(globalThis.__snowkite_wpt_result)")
+        .ok()
+        .is_some_and(|v| v == "true");
+
+    if !already_done {
+        let options = EventLoopOptions {
+            timeout: Some(per_test_timeout),
+            ..Default::default()
+        };
+        match timeout(
+            per_test_timeout,
+            run_until_idle(&mut browser, &clock, &mut page, options),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => return FileOutcome::Error(first_line(&e.to_string())),
+            Err(_) => return FileOutcome::Timeout,
+        }
     }
 
     let raw = match page.eval_to_string(HARNESS_SCRAPE_JS) {
