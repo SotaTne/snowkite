@@ -20,6 +20,7 @@ pub(crate) enum RuntimeHook {
 
 impl RuntimeHook {
     /// Complete list of hooks expected from `bootstrapDom`.
+    #[cfg(test)]
     pub(crate) const ALL: &[Self] = &[
         Self::DrainCookieWrites,
         Self::SetCookieString,
@@ -47,9 +48,14 @@ mod tests {
     #[test]
     fn dom_shim_runtime_hooks_match_rust_contract_exactly() {
         let dom = DomHandle::new("<html><body></body></html>", "https://contract.test/");
-        let mut rt = JsRuntime::with_dom_shim(dom).expect("bootstrap should validate all hooks");
+        let mut rt = JsRuntime::with_dom_shim(dom).expect("bootstrap should succeed");
 
-        let actual: BTreeSet<String> = rt.runtime_hook_names().into_iter().collect();
+        let entries = rt.runtime_hook_entries();
+        for (name, is_fn) in &entries {
+            assert!(is_fn, "runtime hook `{name}` must be a JS function");
+        }
+
+        let actual: BTreeSet<String> = entries.into_iter().map(|(name, _)| name).collect();
         let expected: BTreeSet<String> = RuntimeHook::ALL
             .iter()
             .map(|h| h.name().to_string())

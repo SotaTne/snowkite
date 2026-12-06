@@ -133,8 +133,8 @@ impl JsRuntime {
         Ok(out)
     }
 
-    /// Invoke `globalThis[fn_name](core, opts)`, validate every [`crate::host_contract::RuntimeHook`]
-    /// is present as a function, and retain the returned hooks object privately on this runtime.
+    /// Invoke `globalThis[fn_name](core, opts)` and retain the returned hooks object
+    /// privately on this runtime (invisible to page scripts).
     pub(crate) fn bootstrap_dom_shim(
         &mut self,
         fn_name: &str,
@@ -159,18 +159,6 @@ impl JsRuntime {
                 .ok_or_else(|| extract_exception(tc))?;
             let hooks_obj = v8::Local::<v8::Object>::try_from(ret)
                 .map_err(|_| EvalError::message(format!("`{fn_name}` did not return hooks")))?;
-
-            for &hook in crate::host_contract::RuntimeHook::ALL {
-                let name = hook.name();
-                let hk = v8::String::new(tc, name)
-                    .ok_or_else(|| EvalError::message("failed to allocate hook key"))?;
-                let hv = hooks_obj
-                    .get(tc, hk.into())
-                    .ok_or_else(|| EvalError::message(format!("missing runtime hook `{name}`")))?;
-                v8::Local::<v8::Function>::try_from(hv).map_err(|_| {
-                    EvalError::message(format!("runtime hook `{name}` is not a function"))
-                })?;
-            }
 
             Ok(v8::Global::new(tc, hooks_obj))
         })?;
@@ -270,7 +258,7 @@ impl JsRuntime {
     }
 
     #[cfg(test)]
-    pub(crate) fn runtime_hook_names(&mut self) -> Vec<String> {
+    pub(crate) fn runtime_hook_entries(&mut self) -> Vec<(String, bool)> {
         let Some(hooks) = self.v8.hooks.clone() else {
             return Vec::new();
         };
@@ -281,10 +269,13 @@ impl JsRuntime {
             };
             let out = (0..names.length())
                 .filter_map(|i| {
-                    names
-                        .get_index(tc, i)
-                        .and_then(|v| v.to_string(tc))
-                        .map(|s| s.to_rust_string_lossy(tc))
+                    let key = names.get_index(tc, i)?;
+                    let name = key.to_string(tc)?.to_rust_string_lossy(tc);
+                    let is_fn = hooks_obj
+                        .get(tc, key)
+                        .and_then(|val| v8::Local::<v8::Function>::try_from(val).ok())
+                        .is_some();
+                    Some((name, is_fn))
                 })
                 .collect();
             Ok(out)
