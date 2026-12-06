@@ -386,4 +386,46 @@ mod tests {
 
         assert_eq!(out, "1, 3|true|false|x-alpha=1, 3");
     }
+
+    #[test]
+    fn dom_shim_window_globals_expose_self_location_navigator_and_base64() {
+        let dom = DomHandle::new(
+            "<html><body></body></html>",
+            "https://app.example:8443/path/page.html?q=1#sec",
+        );
+        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                let btoaErr = "";
+                try { btoa("あ"); } catch (e) { btoaErr = e.name; }
+                let atobErr = "";
+                try { atob("!!!"); } catch (e) { atobErr = e.name; }
+                console.log("smoke");
+                [
+                    self === globalThis,
+                    top === globalThis,
+                    parent === globalThis,
+                    location.origin,
+                    location.pathname,
+                    location.search,
+                    location.hash,
+                    document.location === location,
+                    navigator.webdriver,
+                    navigator.userAgent.includes("Mozilla"),
+                    btoa("Snowkite!"),
+                    atob("U25vd2tpdGUh"),
+                    btoaErr,
+                    atobErr,
+                ].join("|");
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(
+            out,
+            "true|true|true|https://app.example:8443|/path/page.html|?q=1|#sec|true|true|true|U25vd2tpdGUh|Snowkite!|InvalidCharacterError|InvalidCharacterError"
+        );
+    }
 }
