@@ -1,6 +1,7 @@
 // Declarative per-isolate bootstrap wiring: connects Kitesurf's `dom-shim` and
 // Snowkite's Web API extensions to the private Rust `core` / `hooks` channel.
 
+import { installFetch, type RejectFetchHook, type ResolveFetchHook } from "./fetch.ts";
 import {
   defineGlobals,
   type BootstrapContext,
@@ -37,6 +38,8 @@ export interface SnowkiteRuntimeHooks {
   setCookieString: (s: string) => void;
   drainStorageOps: () => StorageOpTuple[];
   invokeTimer: InvokeTimerHook;
+  resolveFetch: ResolveFetchHook;
+  rejectFetch: RejectFetchHook;
 }
 
 function installDomShimGlobals(global: Record<string, unknown>, bag: DomShimBag): void {
@@ -71,6 +74,7 @@ export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
       setCookieString: bag.setCookieString,
       ...installWebStorage(ctx),
       ...installTimers(ctx),
+      ...installFetch(ctx),
     };
   }
 

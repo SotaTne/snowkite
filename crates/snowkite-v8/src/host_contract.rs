@@ -16,6 +16,8 @@ pub(crate) enum RuntimeHook {
     SetCookieString,
     DrainStorageOps,
     InvokeTimer,
+    ResolveFetch,
+    RejectFetch,
 }
 
 impl RuntimeHook {
@@ -26,6 +28,8 @@ impl RuntimeHook {
         Self::SetCookieString,
         Self::DrainStorageOps,
         Self::InvokeTimer,
+        Self::ResolveFetch,
+        Self::RejectFetch,
     ];
 
     pub(crate) const fn name(self) -> &'static str {
@@ -34,6 +38,8 @@ impl RuntimeHook {
             Self::SetCookieString => "setCookieString",
             Self::DrainStorageOps => "drainStorageOps",
             Self::InvokeTimer => "invokeTimer",
+            Self::ResolveFetch => "resolveFetch",
+            Self::RejectFetch => "rejectFetch",
         }
     }
 }

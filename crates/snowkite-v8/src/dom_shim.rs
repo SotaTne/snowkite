@@ -4,6 +4,7 @@ use kitesurf_core::DomHandle;
 use snowkite_state::StorageKind;
 
 use crate::error::EvalError;
+use crate::fetch::{FetchRequest, FetchResponse};
 use crate::host_contract::{RuntimeHook, BOOTSTRAP_HOOK};
 use crate::isolate::JsRuntime;
 
@@ -112,6 +113,27 @@ impl JsRuntime {
             self.call_hook_invoke_timer(due.id, due.keep_callback)
         })
     }
+
+    /// Return `true` if page scripts have queued at least one un-drained `fetch()` request
+    /// (pure Rust O(1) check, never enters V8).
+    pub fn has_pending_fetches(&self) -> bool {
+        self.fetches().borrow().has_pending()
+    }
+
+    /// Drain all outbound `fetch()` requests queued by page scripts in FIFO order.
+    pub fn drain_fetch_requests(&self) -> Vec<FetchRequest> {
+        self.fetches().borrow_mut().drain_pending()
+    }
+
+    /// Resolve a pending `fetch()` promise with `response` and flush V8 microtasks.
+    pub fn resolve_fetch(&mut self, id: u32, response: FetchResponse) -> Result<(), EvalError> {
+        self.call_hook_resolve_fetch(id, response)
+    }
+
+    /// Reject a pending `fetch()` promise with a `TypeError(error)` and flush V8 microtasks.
+    pub fn reject_fetch(&mut self, id: u32, error: &str) -> Result<(), EvalError> {
+        self.call_hook_reject_fetch(id, error)
+    }
 }
 
 #[cfg(test)]
@@ -216,5 +238,152 @@ mod tests {
             rt.eval_to_string("events.join('|')").unwrap(),
             "t1|micro-after-t1|t2|iv-1|iv-2|late"
         );
+    }
+
+    #[test]
+    fn dom_shim_fetch_queues_requests_and_settles_responses_and_errors() {
+        let dom = DomHandle::new(
+            "<html><body></body></html>",
+            "https://api.test/app/index.html",
+        );
+        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+
+        assert!(!rt.has_pending_fetches());
+
+        rt.eval_to_string(
+            r#"
+            globalThis.results = {};
+
+            fetch("../v1/items", {
+                headers: { "X-Custom": "abc", "Accept": "application/json" },
+            }).then(async (res) => {
+                const clone = res.clone();
+                const data = await res.json();
+                const text = await clone.text();
+                let secondReadFailed = false;
+                try {
+                    await res.text();
+                } catch (e) {
+                    secondReadFailed = e instanceof TypeError;
+                }
+                results.get = [
+                    res.ok,
+                    res.status,
+                    res.statusText,
+                    res.url,
+                    res.headers.get("content-type"),
+                    res.headers.get("X-Multi"),
+                    res.bodyUsed,
+                    secondReadFailed,
+                    data.count,
+                    text.length,
+                ].join("|");
+            });
+
+            fetch("https://api.test/upload", {
+                method: "post",
+                headers: [["Content-Type", "application/octet-stream"]],
+                body: new Uint8Array([1, 2, 3, 4]),
+            }).then(async (res) => {
+                const bytes = await res.bytes();
+                results.post = res.status + "|" + Array.from(bytes).join(",");
+            });
+
+            fetch("/fail").catch((err) => {
+                results.fail = err.name + ":" + err.message;
+            });
+
+            fetch("/bad-get", { method: "GET", body: "nope" }).catch((err) => {
+                results.badGet = err.name;
+            });
+            "#,
+        )
+        .unwrap();
+
+        assert!(rt.has_pending_fetches());
+        let reqs = rt.drain_fetch_requests();
+        assert!(!rt.has_pending_fetches());
+        assert_eq!(reqs.len(), 3);
+
+        // Request 1: relative URL resolved against pageUrl
+        assert_eq!(reqs[0].url, "https://api.test/v1/items");
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].body, None);
+        assert!(reqs[0].headers.contains(&("x-custom".into(), "abc".into())));
+        assert!(reqs[0]
+            .headers
+            .contains(&("accept".into(), "application/json".into())));
+
+        // Request 2: POST with binary Uint8Array body
+        assert_eq!(reqs[1].url, "https://api.test/upload");
+        assert_eq!(reqs[1].method, "POST");
+        assert_eq!(reqs[1].body.as_deref(), Some(&[1u8, 2, 3, 4][..]));
+
+        // Request 3: relative root path
+        assert_eq!(reqs[2].url, "https://api.test/fail");
+
+        // Settle all three requests from Rust.
+        rt.resolve_fetch(
+            reqs[0].id,
+            crate::FetchResponse {
+                status: 200,
+                status_text: "OK".into(),
+                url: "https://api.test/v1/items".into(),
+                headers: vec![
+                    ("Content-Type".into(), "application/json".into()),
+                    ("X-Multi".into(), "one".into()),
+                    ("X-Multi".into(), "two".into()),
+                ],
+                body: br#"{"count":42}"#.to_vec(),
+            },
+        )
+        .unwrap();
+
+        rt.resolve_fetch(
+            reqs[1].id,
+            crate::FetchResponse {
+                status: 201,
+                status_text: "Created".into(),
+                url: "https://api.test/upload".into(),
+                headers: vec![],
+                body: vec![9, 8, 7],
+            },
+        )
+        .unwrap();
+
+        rt.reject_fetch(reqs[2].id, "network unreachable").unwrap();
+
+        assert_eq!(
+            rt.eval_to_string("results.get").unwrap(),
+            "true|200|OK|https://api.test/v1/items|application/json|one, two|true|true|42|12"
+        );
+        assert_eq!(rt.eval_to_string("results.post").unwrap(), "201|9,8,7");
+        assert_eq!(
+            rt.eval_to_string("results.fail").unwrap(),
+            "TypeError:network unreachable"
+        );
+        assert_eq!(rt.eval_to_string("results.badGet").unwrap(), "TypeError");
+    }
+
+    #[test]
+    fn dom_shim_headers_case_insensitive_operations() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://headers.test/");
+        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                const h = new Headers({ "X-Alpha": "1", "x-beta": "2" });
+                h.append("x-alpha", "3");
+                h.set("X-Beta", "20");
+                const hadBeta = h.has("X-BETA");
+                h.delete("x-beta");
+                const entries = Array.from(h.entries()).map(([k, v]) => k + "=" + v).join(";");
+                [h.get("x-alpha"), hadBeta, h.has("x-beta"), entries].join("|");
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(out, "1, 3|true|false|x-alpha=1, 3");
     }
 }
