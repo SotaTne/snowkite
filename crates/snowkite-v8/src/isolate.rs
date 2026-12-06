@@ -9,8 +9,8 @@ use std::sync::Once;
 use kitesurf_core::DomHandle;
 
 use crate::bridge;
-use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::console::{ConsoleQueue, ConsoleQueueHandle};
+use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::fetch::{FetchQueue, FetchQueueHandle, FetchResponse};
 use crate::host_contract::RuntimeHook;
 use crate::snapshot::DOM_SHIM_SNAPSHOT;

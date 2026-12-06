@@ -37,7 +37,10 @@ mod tests {
     #[test]
     fn queue_records_and_drains_in_fifo_order() {
         let mut q = ConsoleQueue::default();
-        q.push("debug".to_string(), vec![JsValue::String("tag-1".to_string())]);
+        q.push(
+            "debug".to_string(),
+            vec![JsValue::String("tag-1".to_string())],
+        );
         q.push(
             "log".to_string(),
             vec![JsValue::String("n".to_string()), JsValue::Number(42.0)],

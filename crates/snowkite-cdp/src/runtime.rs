@@ -480,7 +480,9 @@ mod tests {
         let target_id = target_out
             .into_iter()
             .find_map(|o| match o {
-                CdpOutgoing::Response(r) => r.result.and_then(|v| v["targetId"].as_str().map(str::to_owned)),
+                CdpOutgoing::Response(r) => r
+                    .result
+                    .and_then(|v| v["targetId"].as_str().map(str::to_owned)),
                 _ => None,
             })
             .unwrap();
@@ -496,7 +498,9 @@ mod tests {
         let session_id = attach_out
             .into_iter()
             .find_map(|o| match o {
-                CdpOutgoing::Response(r) => r.result.and_then(|v| v["sessionId"].as_str().map(str::to_owned)),
+                CdpOutgoing::Response(r) => r
+                    .result
+                    .and_then(|v| v["sessionId"].as_str().map(str::to_owned)),
                 _ => None,
             })
             .unwrap();
