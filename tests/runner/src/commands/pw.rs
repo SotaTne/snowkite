@@ -1,21 +1,21 @@
-//! Upstream Playwright suite setup (with content-hashed stamp caching) and execution.
+//! `cargo suite pw` — upstream Playwright page test suite runner.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command as StdCommand, ExitCode};
+use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tokio::process::Command as AsyncCommand;
 
+use crate::actions::process::run_checked;
+use crate::actions::server::RunningServer;
+use crate::actions::stamp;
 use crate::cli::PwArgs;
-use crate::server::RunningServer;
+use crate::paths::SuitePaths;
 
 const PW_REPO: &str = "https://github.com/microsoft/playwright.git";
 const PW_TAG: &str = "v1.62.0";
-const STAMP_FILE: &str = ".snowkite-stamp.json";
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct PwStamp {
@@ -88,10 +88,11 @@ struct ReportResult {
     status: String,
 }
 
-pub async fn run(root: &Path, args: PwArgs) -> Result<ExitCode, String> {
-    let pw_dir = resolve_pw_dir(root);
-    let patch_dir = root.join("vendor/tests/pw/patches");
-    let skipped = ensure_setup(root, &pw_dir, &patch_dir, args.force_setup)?;
+pub async fn run(paths: &SuitePaths, args: PwArgs) -> Result<ExitCode, String> {
+    let pw_dir = paths.cache_dir("playwright", Some("SNOWKITE_PW_DIR"));
+    let vendor_pw = paths.vendor_suite_dir("pw");
+    let patch_dir = vendor_pw.join("patches");
+    let skipped = ensure_setup(paths.repo_root(), &pw_dir, &patch_dir, args.force_setup)?;
 
     if args.setup_only {
         let state = if skipped { "up to date" } else { "complete" };
@@ -99,7 +100,7 @@ pub async fn run(root: &Path, args: PwArgs) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let allow_list = load_allow_list(&root.join("vendor/tests/pw/pw-tests.json"))?;
+    let allow_list = load_allow_list(&vendor_pw.join("pw-tests.json"))?;
     let mut requested: Vec<String> = args.spec;
     requested.extend(args.specs);
 
@@ -108,7 +109,7 @@ pub async fn run(root: &Path, args: PwArgs) -> Result<ExitCode, String> {
         return Err("no allow-listed Playwright specs matched selection".to_string());
     }
 
-    let out_dir = root.join("tests/.cache/pw-results");
+    let out_dir = paths.results_dir("pw");
     fs::create_dir_all(&out_dir)
         .map_err(|e| format!("failed to create {}: {e}", out_dir.display()))?;
     let json_out = out_dir.join("report.json");
@@ -169,13 +170,6 @@ pub async fn run(root: &Path, args: PwArgs) -> Result<ExitCode, String> {
     })
 }
 
-fn resolve_pw_dir(root: &Path) -> PathBuf {
-    match std::env::var("SNOWKITE_PW_DIR") {
-        Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
-        _ => root.join("tests/.cache/playwright"),
-    }
-}
-
 fn list_patches(patch_dir: &Path) -> Result<Vec<PathBuf>, String> {
     if !patch_dir.exists() {
         return Err(format!(
@@ -193,45 +187,18 @@ fn list_patches(patch_dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(patches)
 }
 
-fn compute_stamp(tag: &str, patches: &[PathBuf]) -> Result<PwStamp, String> {
-    let mut hasher = Sha256::new();
-    for path in patches {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| format!("non-UTF-8 patch filename: {}", path.display()))?;
-        let bytes =
-            fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        hasher.update(name.as_bytes());
-        hasher.update([0]);
-        hasher.update(&bytes);
-        hasher.update([0]);
-    }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    Ok(PwStamp {
-        tag: tag.to_string(),
-        patches_sha256: hex,
-    })
-}
-
 fn ensure_setup(root: &Path, pw_dir: &Path, patch_dir: &Path, force: bool) -> Result<bool, String> {
     let patches = list_patches(patch_dir)?;
-    let expected = compute_stamp(PW_TAG, &patches)?;
+    let expected = PwStamp {
+        tag: PW_TAG.to_string(),
+        patches_sha256: stamp::hash_files(&patches)?,
+    };
     let cli_path = pw_dir.join("packages/playwright/cli.js");
-    let stamp_path = pw_dir.join(STAMP_FILE);
 
+    if !force && cli_path.exists() && stamp::matches(pw_dir, &expected) {
+        return Ok(true);
+    }
     if !force && cli_path.exists() {
-        if let Ok(raw) = fs::read_to_string(&stamp_path) {
-            if let Ok(current) = serde_json::from_str::<PwStamp>(&raw) {
-                if current == expected {
-                    return Ok(true);
-                }
-            }
-        }
         println!("[pw-setup] stamp mismatch (tag or patches changed) — rebuilding cache");
     }
 
@@ -250,6 +217,7 @@ fn ensure_setup(root: &Path, pw_dir: &Path, patch_dir: &Path, force: bool) -> Re
         pw_dir.display()
     );
     run_checked(
+        "pw-setup",
         "git",
         &[
             "clone",
@@ -267,6 +235,7 @@ fn ensure_setup(root: &Path, pw_dir: &Path, patch_dir: &Path, force: bool) -> Re
         let name = patch.file_name().and_then(|n| n.to_str()).unwrap_or("");
         println!("[pw-setup] applying {name}");
         run_checked(
+            "pw-setup",
             "git",
             &["apply", "--whitespace=nowarn", &patch.to_string_lossy()],
             pw_dir,
@@ -274,36 +243,17 @@ fn ensure_setup(root: &Path, pw_dir: &Path, patch_dir: &Path, force: bool) -> Re
     }
 
     println!("[pw-setup] npm ci");
-    run_checked("npm", &["ci"], pw_dir)?;
+    run_checked("pw-setup", "npm", &["ci"], pw_dir)?;
 
     println!("[pw-setup] npm run build");
-    run_checked("npm", &["run", "build"], pw_dir)?;
+    run_checked("pw-setup", "npm", &["run", "build"], pw_dir)?;
 
-    let serialized = serde_json::to_string_pretty(&expected)
-        .map_err(|e| format!("failed to serialize stamp: {e}"))?;
-    fs::write(&stamp_path, format!("{serialized}\n"))
-        .map_err(|e| format!("failed to write {}: {e}", stamp_path.display()))?;
+    stamp::write(pw_dir, &expected)?;
     println!(
         "[pw-setup] ready: playwright {PW_TAG} in {}",
         pw_dir.display()
     );
     Ok(false)
-}
-
-fn run_checked(cmd: &str, args: &[&str], cwd: &Path) -> Result<(), String> {
-    let status = StdCommand::new(cmd)
-        .args(args)
-        .current_dir(cwd)
-        .env("NPM_TOKEN", std::env::var("NPM_TOKEN").unwrap_or_default())
-        .status()
-        .map_err(|e| format!("[pw-setup] failed to run `{cmd}`: {e}"))?;
-    if !status.success() {
-        return Err(format!(
-            "[pw-setup] `{cmd} {}` failed with status {status}",
-            args.join(" ")
-        ));
-    }
-    Ok(())
 }
 
 fn load_allow_list(path: &Path) -> Result<Vec<String>, String> {

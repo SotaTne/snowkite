@@ -1,15 +1,16 @@
 #![forbid(unsafe_code)]
 
+mod actions;
 mod cli;
-mod pw;
-mod server;
+mod commands;
+mod paths;
 
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
 
 use crate::cli::{Cli, Command};
+use crate::paths::SuitePaths;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -24,16 +25,8 @@ async fn main() -> ExitCode {
 }
 
 async fn dispatch(cli: Cli) -> Result<ExitCode, String> {
-    let root = repo_root()?;
+    let paths = SuitePaths::discover()?;
     match cli.command {
-        Command::Pw(args) => pw::run(&root, args).await,
+        Command::Pw(args) => commands::pw::run(&paths, args).await,
     }
-}
-
-fn repo_root() -> Result<PathBuf, String> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "failed to resolve Snowkite repository root".to_string())
 }
