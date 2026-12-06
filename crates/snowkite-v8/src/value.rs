@@ -1,5 +1,16 @@
 //! Typed JavaScript values extracted directly from V8 handles.
 
+/// Typed argument passed to [`crate::JsRuntime::call_function_on`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsCallArg {
+    /// Reference to a previously retained V8 handle by object ID.
+    ObjectId(u64),
+    /// JSON-encoded literal value (parsed via `v8::json::parse`).
+    Json(String),
+    /// Explicit `undefined` argument.
+    Undefined,
+}
+
 /// Result of evaluating a JavaScript expression via [`crate::JsRuntime::eval`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsValue {
@@ -102,5 +113,41 @@ mod tests {
             JsValue::Object { json, .. } => assert_eq!(json, None),
             other => panic!("expected Object, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn call_function_on_passes_retained_objects_json_args_and_awaits_promises() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://call.test/");
+        let mut rt = JsRuntime::new(dom);
+
+        let (_, obj_id) = rt
+            .eval_with_object_id("({ base: 10, add(x) { return this.base + x; } })", true)
+            .unwrap();
+        let obj_id = obj_id.expect("object handle should be retained");
+
+        let (res, _) = rt
+            .call_function_on(
+                "async function(obj, n) { return obj.add(n); }",
+                None,
+                &[
+                    crate::JsCallArg::ObjectId(obj_id),
+                    crate::JsCallArg::Json("32".into()),
+                ],
+                true,
+                false,
+            )
+            .unwrap();
+        assert_eq!(res, JsValue::Number(42.0));
+
+        rt.release_object(obj_id);
+        assert!(rt
+            .call_function_on(
+                "function() { return this; }",
+                Some(obj_id),
+                &[],
+                false,
+                false
+            )
+            .is_err());
     }
 }

@@ -63,7 +63,9 @@ where
     };
     Router::new()
         .route("/json/version", get(get_version))
+        .route("/json/version/", get(get_version))
         .route("/json/list", get(|| async { Json([(); 0]) }))
+        .route("/json/list/", get(|| async { Json([(); 0]) }))
         .route("/json", get(|| async { Json([(); 0]) }))
         .route(BROWSER_WS_PATH, get(ws_upgrade))
         .with_state(state)

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Once;
 
@@ -14,6 +15,7 @@ use crate::host_contract::RuntimeHook;
 use crate::snapshot::DOM_SHIM_SNAPSHOT;
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
 use crate::timers::{TimerQueue, TimerQueueHandle};
+use crate::value::{JsCallArg, JsValue};
 
 static V8_INIT: Once = Once::new();
 
@@ -31,6 +33,7 @@ pub fn init_v8() {
 /// before `isolate`, and `_snapshot_guard` MUST be declared last so the gate is
 /// only released after `isolate` has been completely disposed.
 struct V8Context {
+    remote_objects: HashMap<u64, v8::Global<v8::Value>>,
     hooks: Option<v8::Global<v8::Object>>,
     context: v8::Global<v8::Context>,
     isolate: v8::OwnedIsolate,
@@ -45,6 +48,7 @@ impl V8Context {
             v8::Global::new(handle_scope, context)
         };
         Self {
+            remote_objects: HashMap::new(),
             hooks: None,
             context,
             isolate,
@@ -60,6 +64,7 @@ pub struct JsRuntime {
     unhandled_rejections: UnhandledRejections,
     timers: TimerQueueHandle,
     fetches: FetchQueueHandle,
+    next_object_id: u64,
 }
 
 impl JsRuntime {
@@ -111,6 +116,7 @@ impl JsRuntime {
             unhandled_rejections,
             timers,
             fetches,
+            next_object_id: 1,
         }
     }
 
@@ -139,6 +145,20 @@ impl JsRuntime {
         Ok(out)
     }
 
+    fn with_hooks<T>(
+        &mut self,
+        default: T,
+        f: impl FnOnce(
+            &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
+            &v8::Global<v8::Object>,
+        ) -> Result<T, EvalError>,
+    ) -> Result<T, EvalError> {
+        let Some(hooks) = self.v8.hooks.clone() else {
+            return Ok(default);
+        };
+        self.with_scope(|tc| f(tc, &hooks))
+    }
+
     /// Invoke `globalThis[fn_name](core, opts)` and retain the returned hooks object
     /// privately on this runtime (invisible to page scripts).
     pub(crate) fn bootstrap_dom_shim(
@@ -149,8 +169,7 @@ impl JsRuntime {
     ) -> Result<(), EvalError> {
         let hooks = self.with_scope(|tc| {
             let global = tc.get_current_context().global(tc);
-            let key = v8::String::new(tc, fn_name)
-                .ok_or_else(|| EvalError::message("failed to allocate global function key"))?;
+            let key = v8_str(tc, fn_name, "global function key")?;
             let val = global.get(tc, key.into()).ok_or_else(|| {
                 EvalError::message(format!("missing global function `{fn_name}`"))
             })?;
@@ -176,22 +195,18 @@ impl JsRuntime {
         &mut self,
         hook: RuntimeHook,
     ) -> Result<Vec<String>, EvalError> {
-        let Some(hooks) = self.v8.hooks.clone() else {
-            return Ok(Vec::new());
-        };
-        self.with_scope(|tc| {
-            let ret = invoke_hook(tc, &hooks, hook, &[])?;
+        self.with_hooks(Vec::new(), |tc, hooks| {
+            let ret = invoke_hook(tc, hooks, hook, &[])?;
             let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
                 return Ok(Vec::new());
             };
-            let out = (0..arr.length())
+            Ok((0..arr.length())
                 .filter_map(|i| {
                     arr.get_index(tc, i)
                         .and_then(|elem| elem.to_string(tc))
                         .map(|s| s.to_rust_string_lossy(tc))
                 })
-                .collect();
-            Ok(out)
+                .collect())
         })
     }
 
@@ -199,15 +214,12 @@ impl JsRuntime {
         &mut self,
         hook: RuntimeHook,
     ) -> Result<Vec<[String; 4]>, EvalError> {
-        let Some(hooks) = self.v8.hooks.clone() else {
-            return Ok(Vec::new());
-        };
-        self.with_scope(|tc| {
-            let ret = invoke_hook(tc, &hooks, hook, &[])?;
+        self.with_hooks(Vec::new(), |tc, hooks| {
+            let ret = invoke_hook(tc, hooks, hook, &[])?;
             let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
                 return Ok(Vec::new());
             };
-            let out = (0..arr.length())
+            Ok((0..arr.length())
                 .filter_map(|i| {
                     let tuple = arr
                         .get_index(tc, i)
@@ -221,8 +233,7 @@ impl JsRuntime {
                             .unwrap_or_default()
                     }))
                 })
-                .collect();
-            Ok(out)
+                .collect())
         })
     }
 
@@ -231,13 +242,9 @@ impl JsRuntime {
         hook: RuntimeHook,
         arg: &str,
     ) -> Result<(), EvalError> {
-        let Some(hooks) = self.v8.hooks.clone() else {
-            return Ok(());
-        };
-        self.with_scope(|tc| {
-            let v8_arg = v8::String::new(tc, arg)
-                .ok_or_else(|| EvalError::message("failed to allocate V8 hook argument"))?;
-            invoke_hook(tc, &hooks, hook, &[v8_arg.into()])?;
+        self.with_hooks((), |tc, hooks| {
+            let v8_arg = v8_str(tc, arg, "V8 hook argument")?;
+            invoke_hook(tc, hooks, hook, &[v8_arg.into()])?;
             Ok(())
         })
     }
@@ -247,15 +254,12 @@ impl JsRuntime {
         id: u32,
         keep_callback: bool,
     ) -> Result<(), EvalError> {
-        let Some(hooks) = self.v8.hooks.clone() else {
-            return Ok(());
-        };
-        self.with_scope(|tc| {
+        self.with_hooks((), |tc, hooks| {
             let v8_id = v8::Integer::new_from_unsigned(tc, id);
             let v8_keep = v8::Boolean::new(tc, keep_callback);
             invoke_hook(
                 tc,
-                &hooks,
+                hooks,
                 RuntimeHook::InvokeTimer,
                 &[v8_id.into(), v8_keep.into()],
             )?;
@@ -268,28 +272,12 @@ impl JsRuntime {
         id: u32,
         response: FetchResponse,
     ) -> Result<(), EvalError> {
-        let Some(hooks) = self.v8.hooks.clone() else {
-            return Ok(());
-        };
-        self.with_scope(|tc| {
+        self.with_hooks((), |tc, hooks| {
             let v8_id = v8::Integer::new_from_unsigned(tc, id);
             let v8_status = v8::Integer::new_from_unsigned(tc, u32::from(response.status));
-            let v8_status_text = v8::String::new(tc, &response.status_text)
-                .ok_or_else(|| EvalError::message("failed to allocate V8 statusText"))?;
-            let v8_url = v8::String::new(tc, &response.url)
-                .ok_or_else(|| EvalError::message("failed to allocate V8 response url"))?;
-
-            let v8_headers = v8::Array::new(tc, response.headers.len() as i32);
-            for (idx, (k, v)) in response.headers.iter().enumerate() {
-                let pair = v8::Array::new(tc, 2);
-                let v8_k = v8::String::new(tc, k)
-                    .ok_or_else(|| EvalError::message("failed to allocate V8 header key"))?;
-                let v8_v = v8::String::new(tc, v)
-                    .ok_or_else(|| EvalError::message("failed to allocate V8 header value"))?;
-                pair.set_index(tc, 0, v8_k.into());
-                pair.set_index(tc, 1, v8_v.into());
-                v8_headers.set_index(tc, idx as u32, pair.into());
-            }
+            let v8_status_text = v8_str(tc, &response.status_text, "V8 statusText")?;
+            let v8_url = v8_str(tc, &response.url, "V8 response url")?;
+            let v8_headers = v8_string_pairs(tc, &response.headers, "V8 header")?;
 
             let body_len = response.body.len();
             let store = v8::ArrayBuffer::new_backing_store_from_vec(response.body).make_shared();
@@ -299,7 +287,7 @@ impl JsRuntime {
 
             invoke_hook(
                 tc,
-                &hooks,
+                hooks,
                 RuntimeHook::ResolveFetch,
                 &[
                     v8_id.into(),
@@ -315,16 +303,12 @@ impl JsRuntime {
     }
 
     pub(crate) fn call_hook_reject_fetch(&mut self, id: u32, error: &str) -> Result<(), EvalError> {
-        let Some(hooks) = self.v8.hooks.clone() else {
-            return Ok(());
-        };
-        self.with_scope(|tc| {
+        self.with_hooks((), |tc, hooks| {
             let v8_id = v8::Integer::new_from_unsigned(tc, id);
-            let v8_err = v8::String::new(tc, error)
-                .ok_or_else(|| EvalError::message("failed to allocate V8 fetch error"))?;
+            let v8_err = v8_str(tc, error, "V8 fetch error")?;
             invoke_hook(
                 tc,
-                &hooks,
+                hooks,
                 RuntimeHook::RejectFetch,
                 &[v8_id.into(), v8_err.into()],
             )?;
@@ -334,15 +318,12 @@ impl JsRuntime {
 
     #[cfg(test)]
     pub(crate) fn runtime_hook_entries(&mut self) -> Vec<(String, bool)> {
-        let Some(hooks) = self.v8.hooks.clone() else {
-            return Vec::new();
-        };
-        self.with_scope(|tc| {
-            let hooks_obj = v8::Local::new(tc, &hooks);
+        self.with_hooks(Vec::new(), |tc, hooks| {
+            let hooks_obj = v8::Local::new(tc, hooks);
             let Some(names) = hooks_obj.get_own_property_names(tc, Default::default()) else {
                 return Ok(Vec::new());
             };
-            let out = (0..names.length())
+            Ok((0..names.length())
                 .filter_map(|i| {
                     let key = names.get_index(tc, i)?;
                     let name = key.to_string(tc)?.to_rust_string_lossy(tc);
@@ -352,8 +333,7 @@ impl JsRuntime {
                         .is_some();
                     Some((name, is_fn))
                 })
-                .collect();
-            Ok(out)
+                .collect())
         })
         .unwrap_or_default()
     }
@@ -376,31 +356,201 @@ impl JsRuntime {
         self.unhandled_rejections.drain()
     }
 
-    /// Evaluate a classic JavaScript script and return its typed [`crate::JsValue`].
-    pub fn eval(&mut self, source: &str) -> Result<crate::JsValue, EvalError> {
-        self.with_scope(|tc| {
-            let code = v8::String::new(tc, source)
-                .ok_or_else(|| EvalError::message("failed to allocate V8 source string"))?;
-            let result = v8::Script::compile(tc, code, None)
-                .and_then(|script| script.run(tc))
+    /// Evaluate a classic JavaScript script and return its typed [`JsValue`].
+    pub fn eval(&mut self, source: &str) -> Result<JsValue, EvalError> {
+        let (val, _) = self.eval_with_object_id(source, false)?;
+        Ok(val)
+    }
+
+    /// Evaluate a classic JavaScript script, optionally retaining non-primitive
+    /// results in the isolate's remote-object table for later [`Self::call_function_on`].
+    pub fn eval_with_object_id(
+        &mut self,
+        source: &str,
+        retain_object: bool,
+    ) -> Result<(JsValue, Option<u64>), EvalError> {
+        let (value, retained) = self.with_scope(|tc| {
+            let result = compile_and_run(tc, source, "V8 source string")?;
+            Ok(capture_result(tc, result, retain_object))
+        })?;
+        let object_id = retained.map(|handle| self.store_remote_object(handle));
+        Ok((value, object_id))
+    }
+
+    /// Compile `function_declaration` and invoke it natively in V8 with optional
+    /// `this` handle and typed [`JsCallArg`] arguments (for CDP `Runtime.callFunctionOn`).
+    pub fn call_function_on(
+        &mut self,
+        function_declaration: &str,
+        this_object_id: Option<u64>,
+        args: &[JsCallArg],
+        await_promise: bool,
+        retain_object: bool,
+    ) -> Result<(JsValue, Option<u64>), EvalError> {
+        let this_global = this_object_id
+            .map(|id| self.get_remote_object(id))
+            .transpose()?;
+        let resolved_args = args
+            .iter()
+            .map(|arg| match arg {
+                JsCallArg::ObjectId(id) => self.get_remote_object(*id).map(ResolvedCallArg::Global),
+                JsCallArg::Json(raw) => Ok(ResolvedCallArg::Json(raw.as_str())),
+                JsCallArg::Undefined => Ok(ResolvedCallArg::Undefined),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let wrapped = format!("({function_declaration})");
+        let (value, retained) = self.with_scope(|tc| {
+            let compiled = compile_and_run(tc, &wrapped, "V8 function declaration")?;
+            let func = v8::Local::<v8::Function>::try_from(compiled).map_err(|_| {
+                EvalError::message("functionDeclaration did not evaluate to a function")
+            })?;
+
+            let recv: v8::Local<v8::Value> = match &this_global {
+                Some(g) => v8::Local::new(tc, g),
+                None => tc.get_current_context().global(tc).into(),
+            };
+
+            let v8_args = resolved_args
+                .iter()
+                .map(|arg| arg.to_v8(tc))
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let mut result = func
+                .call(tc, recv, &v8_args)
                 .ok_or_else(|| extract_exception(tc))?;
-            Ok(crate::JsValue::from_v8(tc, result))
-        })
+            tc.perform_microtask_checkpoint();
+
+            if await_promise {
+                result = unwrap_settled_promise(tc, result)?;
+            }
+
+            Ok(capture_result(tc, result, retain_object))
+        })?;
+        let object_id = retained.map(|handle| self.store_remote_object(handle));
+        Ok((value, object_id))
+    }
+
+    /// Release a previously retained remote-object handle.
+    pub fn release_object(&mut self, object_id: u64) {
+        self.v8.remote_objects.remove(&object_id);
+    }
+
+    fn get_remote_object(&self, id: u64) -> Result<v8::Global<v8::Value>, EvalError> {
+        self.v8
+            .remote_objects
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| EvalError::message(format!("unknown remote object `{id}`")))
+    }
+
+    fn store_remote_object(&mut self, handle: v8::Global<v8::Value>) -> u64 {
+        let id = self.next_object_id;
+        self.next_object_id += 1;
+        self.v8.remote_objects.insert(id, handle);
+        id
     }
 
     /// Evaluate a classic JavaScript script and return its stringified result.
     pub fn eval_to_string(&mut self, source: &str) -> Result<String, EvalError> {
         self.with_scope(|tc| {
-            let code = v8::String::new(tc, source)
-                .ok_or_else(|| EvalError::message("failed to allocate V8 source string"))?;
-            let result = v8::Script::compile(tc, code, None)
-                .and_then(|script| script.run(tc))
-                .ok_or_else(|| extract_exception(tc))?;
+            let result = compile_and_run(tc, source, "V8 source string")?;
             Ok(result
                 .to_string(tc)
                 .map(|s| s.to_rust_string_lossy(tc))
                 .unwrap_or_default())
         })
+    }
+}
+
+enum ResolvedCallArg<'a> {
+    Global(v8::Global<v8::Value>),
+    Json(&'a str),
+    Undefined,
+}
+
+impl ResolvedCallArg<'_> {
+    fn to_v8<'s>(
+        &self,
+        tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, 's, v8::HandleScope<'_>>>,
+    ) -> Result<v8::Local<'s, v8::Value>, EvalError> {
+        match self {
+            Self::Global(g) => Ok(v8::Local::new(tc, g)),
+            Self::Json(raw) => {
+                let s = v8_str(tc, raw, "V8 JSON arg")?;
+                v8::json::parse(tc, s).ok_or_else(|| extract_exception(tc))
+            }
+            Self::Undefined => Ok(v8::undefined(tc).into()),
+        }
+    }
+}
+
+fn v8_str<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: &str,
+    label: &str,
+) -> Result<v8::Local<'s, v8::String>, EvalError> {
+    v8::String::new(scope, value)
+        .ok_or_else(|| EvalError::message(format!("failed to allocate {label}")))
+}
+
+fn v8_string_pairs<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    pairs: &[(String, String)],
+    label: &str,
+) -> Result<v8::Local<'s, v8::Array>, EvalError> {
+    let arr = v8::Array::new(scope, pairs.len() as i32);
+    for (idx, (k, v)) in pairs.iter().enumerate() {
+        let pair = v8::Array::new(scope, 2);
+        let v8_k = v8_str(scope, k, &format!("{label} key"))?;
+        let v8_v = v8_str(scope, v, &format!("{label} value"))?;
+        pair.set_index(scope, 0, v8_k.into());
+        pair.set_index(scope, 1, v8_v.into());
+        arr.set_index(scope, idx as u32, pair.into());
+    }
+    Ok(arr)
+}
+
+fn compile_and_run<'s>(
+    tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, 's, v8::HandleScope<'_>>>,
+    source: &str,
+    label: &str,
+) -> Result<v8::Local<'s, v8::Value>, EvalError> {
+    let code = v8_str(tc, source, label)?;
+    v8::Script::compile(tc, code, None)
+        .and_then(|script| script.run(tc))
+        .ok_or_else(|| extract_exception(tc))
+}
+
+fn capture_result<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    result: v8::Local<'s, v8::Value>,
+    retain_object: bool,
+) -> (JsValue, Option<v8::Global<v8::Value>>) {
+    let js_val = JsValue::from_v8(scope, result);
+    let global_handle = (retain_object && (result.is_object() || result.is_symbol()))
+        .then(|| v8::Global::new(scope, result));
+    (js_val, global_handle)
+}
+
+fn unwrap_settled_promise<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+) -> Result<v8::Local<'s, v8::Value>, EvalError> {
+    let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) else {
+        return Ok(value);
+    };
+    match promise.state() {
+        v8::PromiseState::Fulfilled => Ok(promise.result(scope)),
+        v8::PromiseState::Rejected => {
+            let reason = promise
+                .result(scope)
+                .to_string(scope)
+                .map(|s| s.to_rust_string_lossy(scope))
+                .unwrap_or_else(|| "Promise rejected".to_string());
+            Err(EvalError::message(reason))
+        }
+        v8::PromiseState::Pending => Ok(value),
     }
 }
 
@@ -412,8 +562,7 @@ fn invoke_hook<'s>(
 ) -> Result<v8::Local<'s, v8::Value>, EvalError> {
     let method = hook.name();
     let hooks_obj = v8::Local::new(tc, hooks);
-    let key = v8::String::new(tc, method)
-        .ok_or_else(|| EvalError::message("failed to allocate V8 hook key"))?;
+    let key = v8_str(tc, method, "V8 hook key")?;
     let val = hooks_obj
         .get(tc, key.into())
         .ok_or_else(|| EvalError::message(format!("missing runtime hook `{method}`")))?;
@@ -430,26 +579,13 @@ fn new_options_object<'s>(
 ) -> Result<v8::Local<'s, v8::Object>, EvalError> {
     let obj = v8::Object::new(scope);
     for &(key, value) in string_entries {
-        let k = v8::String::new(scope, key)
-            .ok_or_else(|| EvalError::message("failed to allocate V8 option key"))?;
-        let v = v8::String::new(scope, value)
-            .ok_or_else(|| EvalError::message("failed to allocate V8 option value"))?;
+        let k = v8_str(scope, key, "V8 option key")?;
+        let v = v8_str(scope, value, "V8 option value")?;
         obj.set(scope, k.into(), v.into());
     }
     for &(key, pairs) in pair_lists {
-        let k = v8::String::new(scope, key)
-            .ok_or_else(|| EvalError::message("failed to allocate V8 option key"))?;
-        let arr = v8::Array::new(scope, pairs.len() as i32);
-        for (idx, (pk, pv)) in pairs.iter().enumerate() {
-            let pair = v8::Array::new(scope, 2);
-            let v8_pk = v8::String::new(scope, pk)
-                .ok_or_else(|| EvalError::message("failed to allocate V8 storage key"))?;
-            let v8_pv = v8::String::new(scope, pv)
-                .ok_or_else(|| EvalError::message("failed to allocate V8 storage value"))?;
-            pair.set_index(scope, 0, v8_pk.into());
-            pair.set_index(scope, 1, v8_pv.into());
-            arr.set_index(scope, idx as u32, pair.into());
-        }
+        let k = v8_str(scope, key, "V8 option key")?;
+        let arr = v8_string_pairs(scope, pairs, "V8 storage")?;
         obj.set(scope, k.into(), arr.into());
     }
     Ok(obj)

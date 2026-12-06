@@ -99,6 +99,7 @@ pub enum CdpEventName {
     DetachedFromTarget,
     FrameNavigated,
     LoadEventFired,
+    LifecycleEvent,
     ExecutionContextCreated,
     ExecutionContextDestroyed,
 }
@@ -112,6 +113,7 @@ impl CdpEventName {
             Self::DetachedFromTarget => "Target.detachedFromTarget",
             Self::FrameNavigated => "Page.frameNavigated",
             Self::LoadEventFired => "Page.loadEventFired",
+            Self::LifecycleEvent => "Page.lifecycleEvent",
             Self::ExecutionContextCreated => "Runtime.executionContextCreated",
             Self::ExecutionContextDestroyed => "Runtime.executionContextDestroyed",
         }
