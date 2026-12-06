@@ -5,17 +5,25 @@ edition = "2021"
 license = "Apache-2.0"
 description = "Runtime-agnostic Chrome DevTools Protocol (CDP) session and domain dispatcher for Snowkite."
 
+[features]
+default = []
+server = ["dep:axum", "dep:futures-util", "dep:tokio"]
+
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"], optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 snowkite-io = { path = "../snowkite-io" }
 snowkite-runtime = { path = "../snowkite-runtime" }
 snowkite-state = { path = "../snowkite-state" }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync"], optional = true }
 url = "2"
 
 [dev-dependencies]
 snowkite-state-std = { path = "../snowkite-state-std" }
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "sync", "io-util"] }
+tokio-tungstenite = "0.26"
 
 [lints]
 workspace = true
