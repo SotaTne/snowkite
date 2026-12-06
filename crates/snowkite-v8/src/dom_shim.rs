@@ -109,32 +109,9 @@ impl JsRuntime {
     /// macrotask) up to `max_tasks` callbacks.
     pub fn advance_timers(&mut self, delta_ms: u64, max_tasks: usize) -> Result<usize, EvalError> {
         let timers = self.timers().clone();
-        let end_ms = timers.borrow().clock_ms().saturating_add(delta_ms);
-        let mut fired = 0;
-
-        while fired < max_tasks {
-            let due = {
-                let mut q = timers.borrow_mut();
-                let Some(delay) = q.next_delay_ms() else {
-                    break;
-                };
-                let next_due = q.clock_ms().saturating_add(delay);
-                if next_due > end_ms {
-                    break;
-                }
-                q.set_clock_ms(next_due);
-                q.pop_next_due()
-            };
-            let Some(due) = due else {
-                break;
-            };
-            let _nesting = crate::timers::NestingGuard::enter(&timers, due.nesting);
-            self.call_hook_invoke_timer(due.id, due.keep_callback)?;
-            fired += 1;
-        }
-
-        timers.borrow_mut().set_clock_ms(end_ms);
-        Ok(fired)
+        crate::timers::advance(&timers, delta_ms, max_tasks, |due| {
+            self.call_hook_invoke_timer(due.id, due.keep_callback)
+        })
     }
 }
 

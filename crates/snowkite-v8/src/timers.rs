@@ -56,11 +56,7 @@ impl Default for TimerQueue {
 }
 
 impl TimerQueue {
-    pub(crate) fn clock_ms(&self) -> u64 {
-        self.clock_ms
-    }
-
-    pub(crate) fn set_clock_ms(&mut self, now_ms: u64) {
+    fn set_clock_ms(&mut self, now_ms: u64) {
         if now_ms > self.clock_ms {
             self.clock_ms = now_ms;
         }
@@ -100,14 +96,15 @@ impl TimerQueue {
         Some(due_ms.saturating_sub(self.clock_ms))
     }
 
-    /// Pop the earliest timer with `due_ms <= self.clock_ms`, rescheduling
-    /// repeating intervals before returning.
-    pub(crate) fn pop_next_due(&mut self) -> Option<DueTimer> {
+    /// Pop the earliest timer with `due_ms <= end_ms`, advancing `self.clock_ms`
+    /// to its `due_ms` and rescheduling repeating intervals before returning.
+    fn pop_next_due_before(&mut self, end_ms: u64) -> Option<DueTimer> {
         self.prune_stale_top();
         let Reverse((due_ms, _)) = *self.heap.peek()?;
-        if due_ms > self.clock_ms {
+        if due_ms > end_ms {
             return None;
         }
+        self.set_clock_ms(due_ms);
         let Reverse((_, id)) = self.heap.pop()?;
         let entry = self.entries.get_mut(&id)?;
         let nesting = entry.nesting;
@@ -143,14 +140,38 @@ impl TimerQueue {
     }
 }
 
-/// RAII guard restoring `TimerQueue::active_nesting` even when a JS callback throws.
-pub(crate) struct NestingGuard {
+/// Deterministically advance `timers` by `delta_ms`, invoking `on_due` for each
+/// due timer (up to `max_tasks`) while maintaining HTML timer nesting depth.
+pub(crate) fn advance<E>(
+    timers: &TimerQueueHandle,
+    delta_ms: u64,
+    max_tasks: usize,
+    mut on_due: impl FnMut(DueTimer) -> Result<(), E>,
+) -> Result<usize, E> {
+    let end_ms = timers.borrow().clock_ms.saturating_add(delta_ms);
+    let mut fired = 0;
+
+    while fired < max_tasks {
+        let Some(due) = timers.borrow_mut().pop_next_due_before(end_ms) else {
+            break;
+        };
+        let _nesting = NestingGuard::enter(timers, due.nesting);
+        on_due(due)?;
+        fired += 1;
+    }
+
+    timers.borrow_mut().set_clock_ms(end_ms);
+    Ok(fired)
+}
+
+/// RAII guard restoring `TimerQueue::active_nesting` even when a callback throws.
+struct NestingGuard {
     timers: TimerQueueHandle,
     prev: u32,
 }
 
 impl NestingGuard {
-    pub(crate) fn enter(timers: &TimerQueueHandle, nesting: u32) -> Self {
+    fn enter(timers: &TimerQueueHandle, nesting: u32) -> Self {
         let prev = {
             let mut q = timers.borrow_mut();
             let prev = q.active_nesting;
@@ -188,41 +209,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn orders_by_due_time_and_id_and_skips_cleared_timers() {
-        let mut q = TimerQueue::default();
-        let late = q.schedule(25.0, false);
-        let cancelled = q.schedule(5.0, false);
-        let first = q.schedule(0.0, false);
-        let second = q.schedule(0.0, false);
-        q.clear(cancelled);
+    fn advance_orders_timers_skips_cleared_and_respects_max_tasks() {
+        let timers = Rc::new(RefCell::new(TimerQueue::default()));
+        let (late, first, second) = {
+            let mut q = timers.borrow_mut();
+            let late = q.schedule(25.0, false);
+            let cancelled = q.schedule(5.0, false);
+            let first = q.schedule(0.0, false);
+            let second = q.schedule(0.0, false);
+            q.clear(cancelled);
+            (late, first, second)
+        };
 
-        assert_eq!(q.next_delay_ms(), Some(0));
-        assert_eq!(q.pop_next_due().map(|d| d.id), Some(first));
-        assert_eq!(q.pop_next_due().map(|d| d.id), Some(second));
-        assert_eq!(q.pop_next_due(), None);
+        let mut seen = Vec::new();
+        let fired = advance::<()>(&timers, 0, 10, |due| {
+            seen.push(due.id);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fired, 2);
+        assert_eq!(seen, vec![first, second]);
+        assert_eq!(timers.borrow_mut().next_delay_ms(), Some(25));
 
-        assert_eq!(q.next_delay_ms(), Some(25));
-        q.set_clock_ms(25);
-        assert_eq!(q.pop_next_due().map(|d| d.id), Some(late));
-        assert_eq!(q.next_delay_ms(), None);
+        let fired = advance::<()>(&timers, 25, 10, |due| {
+            seen.push(due.id);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fired, 1);
+        assert_eq!(seen, vec![first, second, late]);
+        assert_eq!(timers.borrow_mut().next_delay_ms(), None);
+
+        // Runaway interval is bounded by max_tasks.
+        timers.borrow_mut().schedule(1.0, true);
+        let capped = advance::<()>(&timers, 100, 3, |_| Ok(())).unwrap();
+        assert_eq!(capped, 3);
     }
 
     #[test]
-    fn reschedules_intervals_and_clamps_deep_nesting_to_4ms() {
-        let mut q = TimerQueue::default();
-        let iv = q.schedule(10.0, true);
-        q.set_clock_ms(10);
-        let first = q.pop_next_due().unwrap();
-        assert_eq!(first.id, iv);
-        assert!(first.keep_callback);
-        assert_eq!(q.next_delay_ms(), Some(10));
+    fn advance_reschedules_intervals_clamps_deep_nesting_and_restores_on_err() {
+        let timers = Rc::new(RefCell::new(TimerQueue::default()));
+        let iv = timers.borrow_mut().schedule(10.0, true);
 
-        q.clear(iv);
-        assert_eq!(q.next_delay_ms(), None);
+        let mut ticks = 0;
+        let fired = advance::<()>(&timers, 30, 10, |due| {
+            assert_eq!(due.id, iv);
+            assert!(due.keep_callback);
+            ticks += 1;
+            if ticks == 2 {
+                timers.borrow_mut().clear(iv);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fired, 2);
+        assert_eq!(timers.borrow_mut().next_delay_ms(), None);
+
+        // Callback error restores active_nesting to 0 via NestingGuard.
+        timers.borrow_mut().schedule(0.0, false);
+        let err = advance::<&str>(&timers, 0, 10, |_| Err("boom"));
+        assert_eq!(err, Err("boom"));
+        assert_eq!(timers.borrow().active_nesting, 0);
 
         // Nesting > 5 clamps 0ms delay to 4ms per WHATWG HTML spec.
-        q.active_nesting = 5;
-        let _nested = q.schedule(0.0, false);
-        assert_eq!(q.next_delay_ms(), Some(4));
+        timers.borrow_mut().active_nesting = 5;
+        timers.borrow_mut().schedule(0.0, false);
+        assert_eq!(timers.borrow_mut().next_delay_ms(), Some(4));
     }
 }
