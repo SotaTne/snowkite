@@ -157,29 +157,37 @@ function createNavigator(): Record<string, unknown> {
   };
 }
 
-function createConsole(): Record<string, unknown> {
-  const noop = () => {};
+function createConsole(core: BootstrapContext["core"]): Record<string, unknown> {
+  const forward =
+    (kind: string) =>
+    (...args: unknown[]) => {
+      core.consoleCall?.(kind, ...args);
+    };
   return {
-    log: noop,
-    info: noop,
-    warn: noop,
-    error: noop,
-    debug: noop,
-    trace: noop,
-    assert: noop,
-    dir: noop,
-    table: noop,
-    time: noop,
-    timeEnd: noop,
-    clear: noop,
-    count: noop,
-    group: noop,
-    groupEnd: noop,
+    log: forward("log"),
+    info: forward("info"),
+    warn: forward("warn"),
+    error: forward("error"),
+    debug: forward("debug"),
+    trace: forward("trace"),
+    assert: (condition?: unknown, ...args: unknown[]) => {
+      if (!condition) {
+        core.consoleCall?.("assert", ...args);
+      }
+    },
+    dir: forward("dir"),
+    table: forward("table"),
+    time: forward("time"),
+    timeEnd: forward("timeEnd"),
+    clear: forward("clear"),
+    count: forward("count"),
+    group: forward("group"),
+    groupEnd: forward("groupEnd"),
   };
 }
 
 export function installWindowGlobals(ctx: BootstrapContext): void {
-  const { global, opts } = ctx;
+  const { global, core, opts } = ctx;
   const doc = global.document as Record<string, unknown> | undefined;
   const existingDocLocation =
     doc && typeof doc.location === "object" && doc.location !== null ? doc.location : null;
@@ -193,13 +201,10 @@ export function installWindowGlobals(ctx: BootstrapContext): void {
     frames: global,
     location,
     navigator,
+    console: createConsole(core),
     atob: createAtob(global),
     btoa: createBtoa(global),
   };
-
-  if (typeof global.console !== "object" || global.console === null) {
-    entries.console = createConsole();
-  }
 
   defineGlobals(global, entries, {
     enumerable: (key) => key === "self" || key === "location" || key === "navigator",

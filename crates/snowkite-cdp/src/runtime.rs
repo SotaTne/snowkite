@@ -259,11 +259,11 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             RuntimeMethod::Disable => self.cmd_runtime_disable(session_id),
             RuntimeMethod::Evaluate => {
                 let p: EvaluateParams = parse_params(params)?;
-                self.cmd_runtime_evaluate(session_id, &p)
+                self.cmd_runtime_evaluate(session_id, &p, events)
             }
             RuntimeMethod::CallFunctionOn => {
                 let p: CallFunctionOnParams = parse_params(params)?;
-                self.cmd_runtime_call_function_on(session_id, &p)
+                self.cmd_runtime_call_function_on(session_id, &p, events)
             }
             RuntimeMethod::ReleaseObject => {
                 let p: ReleaseObjectParams = parse_params(params)?;
@@ -293,6 +293,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             json!({ "context": target.execution_context_info() }),
             session_id.map(str::to_owned),
         ));
+        self.flush_console_events(idx, session_id, events);
         Ok(json!({}))
     }
 
@@ -306,6 +307,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         &mut self,
         session_id: Option<&str>,
         params: &EvaluateParams,
+        events: &mut Vec<CdpEvent>,
     ) -> Result<Value, CdpError> {
         let idx = self.resolve_target_idx(session_id)?;
         let page = self.targets[idx]
@@ -316,6 +318,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let retain = !params.return_by_value;
         let eval_res = page.eval_with_object_id(&params.expression, retain);
         let _ = page.sync_state(self.browser.state_mut());
+        self.flush_console_events(idx, session_id, events);
         Ok(self.format_eval_result(eval_res, params.return_by_value))
     }
 
@@ -323,6 +326,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         &mut self,
         session_id: Option<&str>,
         params: &CallFunctionOnParams,
+        events: &mut Vec<CdpEvent>,
     ) -> Result<Value, CdpError> {
         let idx = self.resolve_target_idx(session_id)?;
         let this_id = params
@@ -356,7 +360,44 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             retain,
         );
         let _ = page.sync_state(self.browser.state_mut());
+        self.flush_console_events(idx, session_id, events);
         Ok(self.format_eval_result(eval_res, params.return_by_value))
+    }
+
+    pub(crate) fn flush_console_events(
+        &self,
+        idx: usize,
+        session_id: Option<&str>,
+        events: &mut Vec<CdpEvent>,
+    ) {
+        let target = &self.targets[idx];
+        let Some(page) = target.page.as_ref() else {
+            return;
+        };
+        let messages = page.drain_console_messages();
+        if !target.runtime_events_enabled || messages.is_empty() {
+            return;
+        }
+        let sid = session_id.map(str::to_owned);
+        let ts = self.clock.now_ms() as f64;
+        for msg in messages {
+            let api_type = cdp_console_type(&msg.kind);
+            let args: Vec<RemoteObject> = msg
+                .args
+                .into_iter()
+                .map(|val| RemoteObject::from_js_value(val, false, None))
+                .collect();
+            events.push(CdpEvent::new(
+                CdpEventName::ConsoleApiCalled,
+                json!({
+                    "type": api_type,
+                    "args": args,
+                    "executionContextId": target.context_id,
+                    "timestamp": ts,
+                }),
+                sid.clone(),
+            ));
+        }
     }
 
     fn format_eval_result(
@@ -384,5 +425,122 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
                 })
             }
         }
+    }
+}
+
+fn cdp_console_type(kind: &str) -> &str {
+    match kind {
+        "warn" => "warning",
+        "group" => "startGroup",
+        "groupEnd" => "endGroup",
+        "log" | "debug" | "info" | "error" | "dir" | "table" | "trace" | "clear" | "count"
+        | "assert" | "timeEnd" => kind,
+        _ => "log",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::{ready, Ready};
+
+    use snowkite_io::{HttpError, HttpRequest, HttpResponse};
+    use snowkite_io_std::TokioClock;
+    use snowkite_runtime::Browser;
+    use snowkite_state_std::MemoryStateProvider;
+
+    use super::*;
+    use crate::protocol::{CdpOutgoing, CdpRequest};
+
+    struct DummyTransport;
+
+    impl HttpTransport for DummyTransport {
+        type Future<'a>
+            = Ready<Result<HttpResponse, HttpError>>
+        where
+            Self: 'a;
+
+        fn send(&self, _request: HttpRequest) -> Self::Future<'_> {
+            ready(Err(HttpError::new("unused")))
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_evaluate_emits_console_api_called_events() {
+        let browser = Browser::new(MemoryStateProvider::new(), DummyTransport);
+        let mut conn = CdpConnection::new(browser, TokioClock::new());
+
+        let target_out = conn
+            .handle_request(CdpRequest {
+                id: 1,
+                method: "Target.createTarget".into(),
+                params: json!({ "url": "about:blank" }),
+                session_id: None,
+            })
+            .await;
+        let target_id = target_out
+            .into_iter()
+            .find_map(|o| match o {
+                CdpOutgoing::Response(r) => r
+                    .result
+                    .and_then(|v| v["targetId"].as_str().map(str::to_owned)),
+                _ => None,
+            })
+            .unwrap();
+
+        let attach_out = conn
+            .handle_request(CdpRequest {
+                id: 2,
+                method: "Target.attachToTarget".into(),
+                params: json!({ "targetId": target_id, "flatten": true }),
+                session_id: None,
+            })
+            .await;
+        let session_id = attach_out
+            .into_iter()
+            .find_map(|o| match o {
+                CdpOutgoing::Response(r) => r
+                    .result
+                    .and_then(|v| v["sessionId"].as_str().map(str::to_owned)),
+                _ => None,
+            })
+            .unwrap();
+
+        let _ = conn
+            .handle_request(CdpRequest {
+                id: 3,
+                method: "Runtime.enable".into(),
+                params: json!({}),
+                session_id: Some(session_id.clone()),
+            })
+            .await;
+
+        let eval_out = conn
+            .handle_request(CdpRequest {
+                id: 4,
+                method: "Runtime.evaluate".into(),
+                params: json!({
+                    "expression": "console.debug('pw-tag'); console.warn('hi', 42);"
+                }),
+                session_id: Some(session_id),
+            })
+            .await;
+
+        let console_events: Vec<CdpEvent> = eval_out
+            .into_iter()
+            .filter_map(|o| match o {
+                CdpOutgoing::Event(ev) if ev.method == "Runtime.consoleAPICalled" => Some(ev),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(console_events.len(), 2);
+        assert_eq!(console_events[0].params["type"], "debug");
+        assert_eq!(console_events[0].params["args"][0]["type"], "string");
+        assert_eq!(console_events[0].params["args"][0]["value"], "pw-tag");
+        assert!(console_events[0].params["timestamp"].as_f64().unwrap() > 0.0);
+
+        assert_eq!(console_events[1].params["type"], "warning");
+        assert_eq!(console_events[1].params["args"][0]["value"], "hi");
+        assert_eq!(console_events[1].params["args"][1]["value"], 42);
     }
 }

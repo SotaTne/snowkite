@@ -2,8 +2,10 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
+use crate::console::ConsoleQueueHandle;
 use crate::fetch::FetchQueueHandle;
 use crate::timers::TimerQueueHandle;
+use crate::value::JsValue;
 
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
 /// by the isolate's type-safe `Rc<DomHandle>` slot.
@@ -93,6 +95,7 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "scheduleTimer", cb_schedule_timer);
     bind_fn(scope, core_obj, "clearTimer", cb_clear_timer);
     bind_fn(scope, core_obj, "enqueueFetch", cb_enqueue_fetch);
+    bind_fn(scope, core_obj, "consoleCall", cb_console_call);
 
     core_obj
 }
@@ -174,6 +177,25 @@ fn cb_enqueue_fetch(
     let body = arg_opt_bytes(scope, &args, 3);
     let id = fetches.borrow_mut().enqueue(url, method, headers, body);
     rv.set(v8::Integer::new_from_unsigned(scope, id).into());
+}
+
+fn cb_console_call<'a>(
+    scope: &mut v8::PinScope<'a, '_>,
+    args: v8::FunctionCallbackArguments<'a>,
+    _rv: v8::ReturnValue,
+) {
+    let console = Rc::clone(
+        scope
+            .get_slot::<ConsoleQueueHandle>()
+            .expect("missing ConsoleQueueHandle isolate slot"),
+    );
+    let kind = arg_string(scope, &args, 0);
+    let len = args.length();
+    let mut values = Vec::with_capacity((len.saturating_sub(1)) as usize);
+    for i in 1..len {
+        values.push(JsValue::from_v8(scope, args.get(i)));
+    }
+    console.borrow_mut().push(kind, values);
 }
 
 fn arg_string_pairs(

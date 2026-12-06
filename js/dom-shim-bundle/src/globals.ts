@@ -17,6 +17,7 @@ export interface HostCore {
     headers: ReadonlyArray<readonly [string, string]>,
     body: string | Uint8Array | null,
   ) => number;
+  consoleCall?: (kind: string, ...args: unknown[]) => void;
   [key: string]: unknown;
 }
 

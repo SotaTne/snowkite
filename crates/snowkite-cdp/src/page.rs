@@ -278,6 +278,8 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
                 ));
             }
         }
+        self.flush_console_events(idx, session_id, events);
+        let target = &self.targets[idx];
         if target.page_events_enabled {
             if emit_frame_navigated {
                 events.push(CdpEvent::new(

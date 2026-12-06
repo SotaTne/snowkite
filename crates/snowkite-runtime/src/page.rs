@@ -107,6 +107,11 @@ impl Page {
         Ok(self.runtime.advance_timers(delta_ms, max_tasks)?)
     }
 
+    /// Drain all `console.*` messages emitted by page scripts in FIFO order.
+    pub fn drain_console_messages(&self) -> Vec<snowkite_v8::ConsoleMessage> {
+        self.runtime.drain_console_messages()
+    }
+
     /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`
     /// mutations back into `state` and refresh the script-visible `document.cookie`.
     pub fn sync_state<S: StateProvider>(&mut self, state: &mut S) -> RuntimeResult<()> {
