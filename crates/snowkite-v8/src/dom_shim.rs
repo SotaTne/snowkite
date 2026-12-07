@@ -75,3 +75,112 @@ impl PageLifecycleEvent {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{DomHandle, JsRuntime};
+
+    #[test]
+    fn dom_shim_snapshot_runs_real_browser_dom_apis() {
+        let dom = DomHandle::new(
+            r#"<!doctype html><html><head><title>Snowkite DOM</title></head><body><div id="app" class="root"><p class="item">One</p></div></body></html>"#,
+            "https://snowkite.example/demo",
+        );
+
+        let mut rt = JsRuntime::with_dom_shim(dom).expect("with_dom_shim should succeed");
+
+        // Internal bootstrap hooks must not leak to page scripts.
+        assert_eq!(
+            rt.eval_to_string(
+                "typeof globalThis.__ksCore + '|' + typeof globalThis.__snowkiteBootstrapDom"
+            )
+            .unwrap(),
+            "undefined|undefined"
+        );
+
+        // Standard DOM reads, queries, mutations, events, and MutationObserver.
+        let summary = rt
+            .eval_to_string(
+                r##"
+                const app = document.querySelector("#app");
+                let observed = 0;
+                const mo = new MutationObserver((records) => {
+                    observed += records.length;
+                });
+                mo.observe(app, { childList: true, attributes: true });
+
+                const btn = document.createElement("button");
+                btn.setAttribute("id", "go");
+                btn.textContent = "Click me";
+                let clicks = 0;
+                btn.addEventListener("click", () => { clicks += 1; });
+                app.appendChild(btn);
+                btn.dispatchEvent(new Event("click"));
+
+                const records = mo.takeRecords();
+                observed += records.length;
+                mo.disconnect();
+
+                [
+                    document.title,
+                    document.querySelectorAll("#app > *").length,
+                    document.getElementById("go").textContent,
+                    clicks,
+                    observed > 0,
+                ].join("|");
+                "##,
+            )
+            .unwrap();
+
+        assert_eq!(summary, "Snowkite DOM|2|Click me|1|true");
+
+        let go_id = rt.dom().get_element_by_id("go");
+        assert!(go_id >= 0);
+        assert_eq!(
+            rt.dom().outer_html(go_id as u32),
+            r#"<button id="go">Click me</button>"#
+        );
+    }
+
+    #[test]
+    fn dom_shim_window_globals_expose_self_location_navigator_and_base64() {
+        let dom = DomHandle::new(
+            "<html><body></body></html>",
+            "https://app.example:8443/path/page.html?q=1#sec",
+        );
+        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                let btoaErr = "";
+                try { btoa("あ"); } catch (e) { btoaErr = e.name; }
+                let atobErr = "";
+                try { atob("!!!"); } catch (e) { atobErr = e.name; }
+                console.log("smoke");
+                [
+                    self === globalThis,
+                    top === globalThis,
+                    parent === globalThis,
+                    location.origin,
+                    location.pathname,
+                    location.search,
+                    location.hash,
+                    document.location === location,
+                    navigator.webdriver,
+                    navigator.userAgent.includes("Mozilla"),
+                    btoa("Snowkite!"),
+                    atob("U25vd2tpdGUh"),
+                    btoaErr,
+                    atobErr,
+                ].join("|");
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(
+            out,
+            "true|true|true|https://app.example:8443|/path/page.html|?q=1|#sec|true|true|true|U25vd2tpdGUh|Snowkite!|InvalidCharacterError|InvalidCharacterError"
+        );
+    }
+}

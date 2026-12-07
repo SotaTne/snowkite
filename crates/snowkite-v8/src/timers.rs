@@ -291,4 +291,42 @@ mod tests {
         timers.borrow_mut().schedule(0.0, false);
         assert_eq!(timers.borrow().next_delay_ms(), Some(4));
     }
+
+    #[test]
+    fn dom_shim_timers_respect_delay_order_clear_intervals_and_microtasks() {
+        let dom = crate::DomHandle::new("<html><body></body></html>", "https://timers.test/");
+        let mut rt = crate::JsRuntime::with_dom_shim(dom).unwrap();
+
+        rt.eval_to_string(
+            r#"
+            globalThis.events = [];
+            const cancelled = setTimeout(() => events.push("cancelled"), 5);
+            clearTimeout(cancelled);
+
+            setTimeout((label) => {
+                events.push(label);
+                Promise.resolve().then(() => events.push("micro-after-t1"));
+            }, 0, "t1");
+            setTimeout(() => events.push("t2"), 0);
+            setTimeout(() => events.push("late"), 25);
+
+            let ticks = 0;
+            const iv = setInterval(() => {
+                ticks += 1;
+                events.push("iv-" + ticks);
+                if (ticks === 2) clearInterval(iv);
+            }, 10);
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(rt.next_timer_delay_ms(), Some(0));
+        let fired = rt.advance_timers(50, 100).unwrap();
+        assert_eq!(fired, 5);
+        assert_eq!(rt.next_timer_delay_ms(), None);
+        assert_eq!(
+            rt.eval_to_string("events.join('|')").unwrap(),
+            "t1|micro-after-t1|t2|iv-1|iv-2|late"
+        );
+    }
 }
