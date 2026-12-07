@@ -41,10 +41,12 @@ impl<'a> RuntimeHooks<'a> {
 }
 
 macro_rules! define_runtime_hooks {
+    (@ret) => { () };
+    (@ret $ret:ty) => { $ret };
     (
         $(
             $(#[$meta:meta])*
-            $vis:vis fn $method:ident ( $($arg:ident : $arg_ty:ty),* $(,)? ) -> $ret:ty
+            $vis:vis fn $method:ident ( $($arg:ident : $arg_ty:ty),* $(,)? ) $(-> $ret:ty)?
                 as $variant:ident ($js_name:literal);
         )*
     ) => {
@@ -72,7 +74,10 @@ macro_rules! define_runtime_hooks {
         impl RuntimeHooks<'_> {
             $(
                 $(#[$meta])*
-                $vis fn $method(&mut self, $($arg: $arg_ty),*) -> Result<$ret, EvalError> {
+                $vis fn $method(
+                    &mut self,
+                    $($arg: $arg_ty),*
+                ) -> Result<define_runtime_hooks!(@ret $($ret)?), EvalError> {
                     self.runtime.call_hook(RuntimeHook::$variant, ($($arg,)*))
                 }
             )*
@@ -85,7 +90,7 @@ define_runtime_hooks! {
     pub fn drain_cookie_writes() -> Vec<String> as DrainCookieWrites("drainCookieWrites");
 
     /// Replace the script-visible `document.cookie` snapshot inside `dom-shim`.
-    pub fn set_cookie_string(cookie_string: &str) -> () as SetCookieString("setCookieString");
+    pub fn set_cookie_string(cookie_string: &str) as SetCookieString("setCookieString");
 
     /// Drain Web Storage mutations recorded from `localStorage` / `sessionStorage`.
     pub fn drain_storage_ops() -> Vec<JsStorageOp> as DrainStorageOps("drainStorageOps");
@@ -95,7 +100,7 @@ define_runtime_hooks! {
         as DrainLifecycleEvents("drainLifecycleEvents");
 
     /// Invoke a scheduled timer callback by ID and flush V8 microtasks.
-    pub(crate) fn invoke_timer(id: u32, keep_callback: bool) -> () as InvokeTimer("invokeTimer");
+    pub(crate) fn invoke_timer(id: u32, keep_callback: bool) as InvokeTimer("invokeTimer");
 
     /// Resolve a pending `fetch()` promise with raw response fields.
     pub(crate) fn resolve_fetch_raw(
@@ -105,10 +110,10 @@ define_runtime_hooks! {
         url: &str,
         headers: &[(String, String)],
         body: Vec<u8>,
-    ) -> () as ResolveFetch("resolveFetch");
+    ) as ResolveFetch("resolveFetch");
 
     /// Reject a pending `fetch()` promise with a `TypeError(error)` and flush V8 microtasks.
-    pub fn reject_fetch(id: u32, error: &str) -> () as RejectFetch("rejectFetch");
+    pub fn reject_fetch(id: u32, error: &str) as RejectFetch("rejectFetch");
 }
 
 #[cfg(test)]
