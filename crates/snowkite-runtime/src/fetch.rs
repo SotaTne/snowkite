@@ -5,9 +5,7 @@
 //! [`FetchRequest`]s, performs HTTP I/O asynchronously, and settles each
 //! promise via `JsRuntime::resolve_fetch` / `JsRuntime::reject_fetch`.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 /// An outbound HTTP request queued by page scripts via `fetch()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,14 +27,12 @@ pub struct FetchResponse {
     pub body: Vec<u8>,
 }
 
-/// Pure-Rust FIFO queue of pending outbound `fetch()` requests for a single isolate.
+/// Pure-Rust FIFO queue of pending outbound `fetch()` requests for a single page.
 #[derive(Debug, Default)]
 pub(crate) struct FetchQueue {
     next_id: u32,
     pending: VecDeque<FetchRequest>,
 }
-
-pub(crate) type FetchQueueHandle = Rc<RefCell<FetchQueue>>;
 
 impl FetchQueue {
     /// Enqueue a new outbound `fetch()` request and return its non-zero ID.
@@ -70,19 +66,6 @@ impl FetchQueue {
     /// Returns `true` if at least one un-drained request is queued.
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
-    }
-}
-
-impl crate::isolate::JsRuntime {
-    /// Return `true` if page scripts have queued at least one un-drained `fetch()` request
-    /// (pure Rust O(1) check, never enters V8).
-    pub fn has_pending_fetches(&self) -> bool {
-        self.fetches().borrow().has_pending()
-    }
-
-    /// Drain all outbound `fetch()` requests queued by page scripts in FIFO order.
-    pub fn drain_fetch_requests(&self) -> Vec<FetchRequest> {
-        self.fetches().borrow_mut().drain_pending()
     }
 }
 
@@ -137,13 +120,16 @@ mod tests {
 
     #[test]
     fn dom_shim_fetch_queues_requests_and_settles_responses_and_errors() {
-        let dom = crate::DomHandle::new(
+        let dom = snowkite_v8::DomHandle::new(
             "<html><body></body></html>",
             "https://api.test/app/index.html",
         );
-        let mut rt = crate::JsRuntime::with_dom_shim(dom).unwrap();
+        let opts = snowkite_v8::DomShimOptions::for_url(dom.base_url());
+        let host = crate::host::PageHost::new_handle();
+        let mut rt =
+            snowkite_v8::JsRuntime::with_dom_shim_and_host(dom, &opts, host.clone()).unwrap();
 
-        assert!(!rt.has_pending_fetches());
+        assert!(!host.borrow().has_pending_fetches());
 
         rt.eval_to_string(
             r#"
@@ -195,9 +181,9 @@ mod tests {
         )
         .unwrap();
 
-        assert!(rt.has_pending_fetches());
-        let reqs = rt.drain_fetch_requests();
-        assert!(!rt.has_pending_fetches());
+        assert!(host.borrow().has_pending_fetches());
+        let reqs = host.borrow_mut().drain_fetch_requests();
+        assert!(!host.borrow().has_pending_fetches());
         assert_eq!(reqs.len(), 3);
 
         assert_eq!(reqs[0].url, "https://api.test/v1/items");
@@ -217,30 +203,26 @@ mod tests {
         rt.hooks()
             .resolve_fetch(
                 reqs[0].id,
-                FetchResponse {
-                    status: 200,
-                    status_text: "OK".into(),
-                    url: "https://api.test/v1/items".into(),
-                    headers: vec![
-                        ("Content-Type".into(), "application/json".into()),
-                        ("X-Multi".into(), "one".into()),
-                        ("X-Multi".into(), "two".into()),
-                    ],
-                    body: br#"{"count":42}"#.to_vec(),
-                },
+                200,
+                "OK",
+                "https://api.test/v1/items",
+                &[
+                    ("Content-Type".into(), "application/json".into()),
+                    ("X-Multi".into(), "one".into()),
+                    ("X-Multi".into(), "two".into()),
+                ],
+                br#"{"count":42}"#.to_vec(),
             )
             .unwrap();
 
         rt.hooks()
             .resolve_fetch(
                 reqs[1].id,
-                FetchResponse {
-                    status: 201,
-                    status_text: "Created".into(),
-                    url: "https://api.test/upload".into(),
-                    headers: vec![],
-                    body: vec![9, 8, 7],
-                },
+                201,
+                "Created",
+                "https://api.test/upload",
+                &[],
+                vec![9, 8, 7],
             )
             .unwrap();
 
@@ -262,8 +244,9 @@ mod tests {
 
     #[test]
     fn dom_shim_headers_case_insensitive_operations() {
-        let dom = crate::DomHandle::new("<html><body></body></html>", "https://headers.test/");
-        let mut rt = crate::JsRuntime::with_dom_shim(dom).unwrap();
+        let dom =
+            snowkite_v8::DomHandle::new("<html><body></body></html>", "https://headers.test/");
+        let mut rt = snowkite_v8::JsRuntime::with_dom_shim(dom).unwrap();
 
         let out = rt
             .eval_to_string(

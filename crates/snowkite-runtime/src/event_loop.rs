@@ -10,12 +10,12 @@ use futures_util::future::{select, Either};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use snowkite_io::{Clock, HttpError, HttpRequest, HttpResponse, HttpTransport, StatusCode};
 use snowkite_state::StateProvider;
-use snowkite_v8::{FetchRequest, FetchResponse};
 use url::Url;
 
 use crate::browser::{Browser, MAX_REDIRECT_HOPS};
 use crate::cookies::{apply_set_cookie_header, cookie_header_for_url};
 use crate::error::RuntimeResult;
+use crate::fetch::{FetchRequest, FetchResponse};
 use crate::page::Page;
 
 const DEFAULT_MAX_TURNS: usize = 10_000;
@@ -117,7 +117,14 @@ impl LoopCounters {
         id: u32,
         response: FetchResponse,
     ) -> RuntimeResult<()> {
-        page.hooks().resolve_fetch(id, response)?;
+        page.hooks().resolve_fetch(
+            id,
+            response.status,
+            &response.status_text,
+            &response.url,
+            &response.headers,
+            response.body,
+        )?;
         page.sync_state(state)?;
         self.fetches_settled += 1;
         Ok(())
@@ -309,13 +316,13 @@ where
     S: StateProvider,
     T: HttpTransport,
 {
-    if !page.runtime_mut().has_pending_fetches() {
+    if !page.has_pending_fetches() {
         return Ok(());
     }
     // Flush any `document.cookie` writes before reading outgoing cookies.
     page.sync_state(state)?;
 
-    let requests: Vec<FetchRequest> = page.runtime_mut().drain_fetch_requests();
+    let requests: Vec<FetchRequest> = page.drain_fetch_requests();
     for req in requests {
         let Ok(url) = Url::parse(&req.url) else {
             counters.reject_fetch_and_sync(
