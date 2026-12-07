@@ -12,7 +12,7 @@ mod value;
 
 pub use dom_shim::{DomShimOptions, JsStorageOp, PageLifecycleEvent};
 pub use error::EvalError;
-pub use host_callbacks::{HostCallbacks, HostCallbacksHandle, NoopHost};
+pub use host_callbacks::{HostCallbacks, HostCallbacksHandle};
 pub use host_contract::RuntimeHooks;
 pub use isolate::JsRuntime;
 pub use kitesurf_core::{DocScanner, DomHandle};

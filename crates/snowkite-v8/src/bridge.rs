@@ -128,12 +128,8 @@ fn dom_from_scope(scope: &v8::PinScope<'_, '_>) -> Rc<DomHandle> {
     )
 }
 
-fn host_from_scope(scope: &v8::PinScope<'_, '_>) -> HostCallbacksHandle {
-    Rc::clone(
-        scope
-            .get_slot::<HostCallbacksHandle>()
-            .expect("missing HostCallbacksHandle isolate slot"),
-    )
+fn host_from_scope(scope: &v8::PinScope<'_, '_>) -> Option<HostCallbacksHandle> {
+    scope.get_slot::<HostCallbacksHandle>().cloned()
 }
 
 fn cb_schedule_timer(
@@ -141,7 +137,10 @@ fn cb_schedule_timer(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    let host = host_from_scope(scope);
+    let Some(host) = host_from_scope(scope) else {
+        rv.set(v8::Integer::new_from_unsigned(scope, 0).into());
+        return;
+    };
     let delay = args.get(0).number_value(scope).unwrap_or(0.0);
     let repeat = args.get(1).boolean_value(scope);
     let id = host.borrow_mut().schedule_timer(delay, repeat);
@@ -153,7 +152,9 @@ fn cb_clear_timer(
     args: v8::FunctionCallbackArguments,
     _rv: v8::ReturnValue,
 ) {
-    let host = host_from_scope(scope);
+    let Some(host) = host_from_scope(scope) else {
+        return;
+    };
     if let Some(id) = args.get(0).uint32_value(scope) {
         host.borrow_mut().clear_timer(id);
     }
@@ -164,7 +165,10 @@ fn cb_enqueue_fetch(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    let host = host_from_scope(scope);
+    let Some(host) = host_from_scope(scope) else {
+        rv.set(v8::Integer::new_from_unsigned(scope, 0).into());
+        return;
+    };
     let url = arg_string(scope, &args, 0);
     let method = arg_string(scope, &args, 1);
     let headers = arg_string_pairs(scope, &args, 2);
@@ -178,7 +182,9 @@ fn cb_console_call<'a>(
     args: v8::FunctionCallbackArguments<'a>,
     _rv: v8::ReturnValue,
 ) {
-    let host = host_from_scope(scope);
+    let Some(host) = host_from_scope(scope) else {
+        return;
+    };
     let kind = arg_string(scope, &args, 0);
     let len = args.length();
     let mut values = Vec::with_capacity((len.saturating_sub(1)) as usize);

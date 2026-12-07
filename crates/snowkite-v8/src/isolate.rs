@@ -9,7 +9,7 @@ use kitesurf_core::DomHandle;
 use crate::bridge;
 use crate::dom_shim::{DomShimOptions, BOOTSTRAP_HOOK};
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
-use crate::host_callbacks::{noop_host_handle, HostCallbacksHandle};
+use crate::host_callbacks::HostCallbacksHandle;
 use crate::host_contract::conv::{FromHookReturn, ToHookArgs};
 use crate::host_contract::RuntimeHook;
 use crate::snapshot::{init_v8, DOM_SHIM_SNAPSHOT};
@@ -56,12 +56,7 @@ pub struct JsRuntime {
 impl JsRuntime {
     /// Create a fresh stateless V8 isolate and bind `dom` onto `globalThis.__ksCore`.
     pub fn new(dom: DomHandle) -> Self {
-        let mut rt = Self::create_raw(
-            dom,
-            v8::CreateParams::default(),
-            SnapshotKey::Default,
-            noop_host_handle(),
-        );
+        let mut rt = Self::create_raw(dom, v8::CreateParams::default(), SnapshotKey::Default, None);
         rt.install_global_core_bridge();
         rt
     }
@@ -73,7 +68,7 @@ impl JsRuntime {
         let snapshot = snapshot.into();
         let key = SnapshotKey::from_bytes(&snapshot, DOM_SHIM_SNAPSHOT);
         let params = v8::CreateParams::default().snapshot_blob(v8::StartupData::from(snapshot));
-        let mut rt = Self::create_raw(dom, params, key, noop_host_handle());
+        let mut rt = Self::create_raw(dom, params, key, None);
         rt.install_global_core_bridge();
         rt
     }
@@ -86,9 +81,9 @@ impl JsRuntime {
     }
 
     /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
-    /// Startup Snapshot with explicit [`DomShimOptions`] and a no-op host.
+    /// Startup Snapshot with explicit [`DomShimOptions`] and no runtime host.
     pub fn with_dom_shim_options(dom: DomHandle, opts: &DomShimOptions) -> Result<Self, EvalError> {
-        Self::with_dom_shim_and_host(dom, opts, noop_host_handle())
+        Self::with_dom_shim_inner(dom, opts, None)
     }
 
     /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
@@ -98,6 +93,14 @@ impl JsRuntime {
         dom: DomHandle,
         opts: &DomShimOptions,
         host: HostCallbacksHandle,
+    ) -> Result<Self, EvalError> {
+        Self::with_dom_shim_inner(dom, opts, Some(host))
+    }
+
+    fn with_dom_shim_inner(
+        dom: DomHandle,
+        opts: &DomShimOptions,
+        host: Option<HostCallbacksHandle>,
     ) -> Result<Self, EvalError> {
         let params = v8::CreateParams::default()
             .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
@@ -112,7 +115,7 @@ impl JsRuntime {
         dom: DomHandle,
         params: v8::CreateParams,
         key: SnapshotKey,
-        host: HostCallbacksHandle,
+        host: Option<HostCallbacksHandle>,
     ) -> Self {
         init_v8();
         let snapshot_guard = acquire_isolate(key);
@@ -125,7 +128,9 @@ impl JsRuntime {
         isolate.set_promise_reject_callback(promise_reject_callback);
         isolate.set_slot(Rc::clone(&dom));
         isolate.set_slot(unhandled_rejections.clone());
-        isolate.set_slot(host);
+        if let Some(host) = host {
+            isolate.set_slot(host);
+        }
 
         Self {
             v8: V8Context::new(isolate, snapshot_guard),
