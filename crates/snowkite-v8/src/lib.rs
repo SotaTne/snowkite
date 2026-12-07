@@ -1,16 +1,19 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod console;
 mod error;
-mod host_callbacks;
+mod fetch;
 mod host_contract;
 mod isolate;
 mod snapshot;
 mod snapshot_gate;
+mod timers;
 mod value;
 
+pub use console::ConsoleMessage;
 pub use error::EvalError;
-pub use host_callbacks::{HostCallbacks, HostCallbacksHandle, NoopHost};
+pub use fetch::{FetchRequest, FetchResponse};
 pub use host_contract::{DomShimOptions, JsStorageOp, PageLifecycleEvent, RuntimeHooks};
 pub use isolate::JsRuntime;
 pub use kitesurf_core::{DocScanner, DomHandle};

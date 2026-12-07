@@ -6,11 +6,8 @@ use snowkite_state::{StateProvider, StorageKind};
 use snowkite_v8::{DomHandle, DomShimOptions, JsRuntime, JsStorageOp};
 use url::Url;
 
-use crate::console::ConsoleMessage;
 use crate::cookies::{apply_document_cookie_write, document_cookie_string};
 use crate::error::RuntimeResult;
-use crate::fetch::FetchRequest;
-use crate::host::{PageHost, PageHostHandle};
 use crate::scripts::{scan_classic_scripts, ScriptSource};
 
 const DEFAULT_MAX_TIMER_TASKS: usize = 10_000;
@@ -19,7 +16,6 @@ const DEFAULT_MAX_TIMER_TASKS: usize = 10_000;
 pub struct Page {
     url: Url,
     runtime: JsRuntime,
-    host: PageHostHandle,
 }
 
 impl Page {
@@ -71,9 +67,8 @@ impl Page {
 
     fn init_with_options(url: Url, html: &str, opts: &DomShimOptions) -> RuntimeResult<Self> {
         let dom = DomHandle::new(html, url.as_str());
-        let host = PageHost::new_handle();
-        let runtime = JsRuntime::with_dom_shim_and_host(dom, opts, host.clone())?;
-        Ok(Self { url, runtime, host })
+        let runtime = JsRuntime::with_dom_shim_options(dom, opts)?;
+        Ok(Self { url, runtime })
     }
 
     /// Refresh the script-visible `document.cookie` snapshot from `state`
@@ -89,8 +84,7 @@ impl Page {
 
     /// Return the remaining delay until the next scheduled timer, or `None` if idle.
     pub fn next_timer_delay(&self) -> Option<Duration> {
-        self.host
-            .borrow()
+        self.runtime
             .next_timer_delay_ms()
             .map(Duration::from_millis)
     }
@@ -110,28 +104,12 @@ impl Page {
         max_tasks: usize,
     ) -> RuntimeResult<usize> {
         let delta_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-        let timers = self.host.borrow().timers();
-        Ok(crate::timers::advance(
-            &timers,
-            delta_ms,
-            max_tasks,
-            |due| self.runtime.hooks().invoke_timer(due.id, due.keep_callback),
-        )?)
-    }
-
-    /// Return `true` if page scripts have queued at least one un-drained `fetch()` request.
-    pub(crate) fn has_pending_fetches(&self) -> bool {
-        self.host.borrow().has_pending_fetches()
-    }
-
-    /// Drain all outbound `fetch()` requests queued by page scripts in FIFO order.
-    pub(crate) fn drain_fetch_requests(&self) -> Vec<FetchRequest> {
-        self.host.borrow_mut().drain_fetch_requests()
+        Ok(self.runtime.advance_timers(delta_ms, max_tasks)?)
     }
 
     /// Drain all `console.*` messages emitted by page scripts in FIFO order.
-    pub fn drain_console_messages(&self) -> Vec<ConsoleMessage> {
-        self.host.borrow_mut().drain_console_messages()
+    pub fn drain_console_messages(&self) -> Vec<snowkite_v8::ConsoleMessage> {
+        self.runtime.drain_console_messages()
     }
 
     /// Access the typed private Rust -> JS runtime hooks for this page.
@@ -218,6 +196,10 @@ impl Page {
 
     pub fn take_unhandled_rejections(&self) -> Vec<String> {
         self.runtime.take_unhandled_rejections()
+    }
+
+    pub(crate) fn runtime_mut(&mut self) -> &mut JsRuntime {
+        &mut self.runtime
     }
 
     /// Execute all inline classic `<script>` elements in `html` in document order.

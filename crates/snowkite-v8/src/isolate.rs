@@ -1,18 +1,21 @@
 //! RAII V8 isolate/context ownership, scoped execution, and `dom-shim` bootstrap.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
 use crate::bridge;
+use crate::console::{ConsoleQueue, ConsoleQueueHandle};
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
-use crate::host_callbacks::{noop_host_handle, HostCallbacksHandle};
+use crate::fetch::{FetchQueue, FetchQueueHandle};
 use crate::host_contract::conv::{FromHookReturn, ToHookArgs};
 use crate::host_contract::{DomShimOptions, RuntimeHook, BOOTSTRAP_HOOK};
 use crate::snapshot::{init_v8, DOM_SHIM_SNAPSHOT};
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
+use crate::timers::{TimerQueue, TimerQueueHandle};
 use crate::value::{JsCallArg, JsValue};
 
 /// Owns a `v8::OwnedIsolate`, its `v8::Global<v8::Context>`, and optional private
@@ -49,18 +52,16 @@ pub struct JsRuntime {
     v8: V8Context,
     dom: Rc<DomHandle>,
     unhandled_rejections: UnhandledRejections,
+    timers: TimerQueueHandle,
+    fetches: FetchQueueHandle,
+    console: ConsoleQueueHandle,
     next_object_id: u64,
 }
 
 impl JsRuntime {
     /// Create a fresh stateless V8 isolate and bind `dom` onto `globalThis.__ksCore`.
     pub fn new(dom: DomHandle) -> Self {
-        let mut rt = Self::create_raw(
-            dom,
-            v8::CreateParams::default(),
-            SnapshotKey::Default,
-            noop_host_handle(),
-        );
+        let mut rt = Self::create_raw(dom, v8::CreateParams::default(), SnapshotKey::Default);
         rt.install_global_core_bridge();
         rt
     }
@@ -72,7 +73,7 @@ impl JsRuntime {
         let snapshot = snapshot.into();
         let key = SnapshotKey::from_bytes(&snapshot, DOM_SHIM_SNAPSHOT);
         let params = v8::CreateParams::default().snapshot_blob(v8::StartupData::from(snapshot));
-        let mut rt = Self::create_raw(dom, params, key, noop_host_handle());
+        let mut rt = Self::create_raw(dom, params, key);
         rt.install_global_core_bridge();
         rt
     }
@@ -85,22 +86,11 @@ impl JsRuntime {
     }
 
     /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
-    /// Startup Snapshot with explicit [`DomShimOptions`] and a no-op host.
+    /// Startup Snapshot with explicit [`DomShimOptions`].
     pub fn with_dom_shim_options(dom: DomHandle, opts: &DomShimOptions) -> Result<Self, EvalError> {
-        Self::with_dom_shim_and_host(dom, opts, noop_host_handle())
-    }
-
-    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
-    /// Startup Snapshot with explicit [`DomShimOptions`] and a caller-supplied
-    /// [`HostCallbacksHandle`] (owned by `snowkite-runtime`).
-    pub fn with_dom_shim_and_host(
-        dom: DomHandle,
-        opts: &DomShimOptions,
-        host: HostCallbacksHandle,
-    ) -> Result<Self, EvalError> {
         let params = v8::CreateParams::default()
             .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
-        let mut rt = Self::create_raw(dom, params, SnapshotKey::DomShim, host);
+        let mut rt = Self::create_raw(dom, params, SnapshotKey::DomShim);
         rt.bootstrap_dom_shim(
             BOOTSTRAP_HOOK,
             &[
@@ -115,29 +105,32 @@ impl JsRuntime {
         Ok(rt)
     }
 
-    fn create_raw(
-        dom: DomHandle,
-        params: v8::CreateParams,
-        key: SnapshotKey,
-        host: HostCallbacksHandle,
-    ) -> Self {
+    fn create_raw(dom: DomHandle, params: v8::CreateParams, key: SnapshotKey) -> Self {
         init_v8();
         let snapshot_guard = acquire_isolate(key);
 
         let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
+        let timers = Rc::new(RefCell::new(TimerQueue::default()));
+        let fetches = Rc::new(RefCell::new(FetchQueue::default()));
+        let console = Rc::new(RefCell::new(ConsoleQueue::default()));
 
         let mut isolate = v8::Isolate::new(params);
         isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
         isolate.set_promise_reject_callback(promise_reject_callback);
         isolate.set_slot(Rc::clone(&dom));
         isolate.set_slot(unhandled_rejections.clone());
-        isolate.set_slot(host);
+        isolate.set_slot(Rc::clone(&timers));
+        isolate.set_slot(Rc::clone(&fetches));
+        isolate.set_slot(Rc::clone(&console));
 
         Self {
             v8: V8Context::new(isolate, snapshot_guard),
             dom,
             unhandled_rejections,
+            timers,
+            fetches,
+            console,
             next_object_id: 1,
         }
     }
@@ -256,6 +249,18 @@ impl JsRuntime {
                 .collect())
         })
         .unwrap_or_default()
+    }
+
+    pub(crate) fn timers(&self) -> &TimerQueueHandle {
+        &self.timers
+    }
+
+    pub(crate) fn fetches(&self) -> &FetchQueueHandle {
+        &self.fetches
+    }
+
+    pub(crate) fn console(&self) -> &ConsoleQueueHandle {
+        &self.console
     }
 
     /// Borrow the underlying `kitesurf_core::DomHandle`.
@@ -659,5 +664,168 @@ mod tests {
             out,
             "true|true|true|https://app.example:8443|/path/page.html|?q=1|#sec|true|true|true|U25vd2tpdGUh|Snowkite!|InvalidCharacterError|InvalidCharacterError"
         );
+    }
+
+    #[test]
+    fn dom_shim_timers_respect_delay_order_clear_intervals_and_microtasks() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://timers.test/");
+        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+
+        rt.eval_to_string(
+            r#"
+            globalThis.events = [];
+            const cancelled = setTimeout(() => events.push("cancelled"), 5);
+            clearTimeout(cancelled);
+
+            setTimeout((label) => {
+                events.push(label);
+                Promise.resolve().then(() => events.push("micro-after-t1"));
+            }, 0, "t1");
+            setTimeout(() => events.push("t2"), 0);
+            setTimeout(() => events.push("late"), 25);
+
+            let ticks = 0;
+            const iv = setInterval(() => {
+                ticks += 1;
+                events.push("iv-" + ticks);
+                if (ticks === 2) clearInterval(iv);
+            }, 10);
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(rt.next_timer_delay_ms(), Some(0));
+        let fired = rt.advance_timers(50, 100).unwrap();
+        assert_eq!(fired, 5);
+        assert_eq!(rt.next_timer_delay_ms(), None);
+        assert_eq!(
+            rt.eval_to_string("events.join('|')").unwrap(),
+            "t1|micro-after-t1|t2|iv-1|iv-2|late"
+        );
+    }
+
+    #[test]
+    fn dom_shim_fetch_queues_requests_and_settles_responses_and_errors() {
+        let dom = DomHandle::new(
+            "<html><body></body></html>",
+            "https://api.test/app/index.html",
+        );
+        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+
+        assert!(!rt.has_pending_fetches());
+
+        rt.eval_to_string(
+            r#"
+            globalThis.results = {};
+
+            fetch("../v1/items", {
+                headers: { "X-Custom": "abc", "Accept": "application/json" },
+            }).then(async (res) => {
+                const clone = res.clone();
+                const data = await res.json();
+                const text = await clone.text();
+                let secondReadFailed = false;
+                try {
+                    await res.text();
+                } catch (e) {
+                    secondReadFailed = e instanceof TypeError;
+                }
+                results.get = [
+                    res.ok,
+                    res.status,
+                    res.statusText,
+                    res.url,
+                    res.headers.get("content-type"),
+                    res.headers.get("X-Multi"),
+                    res.bodyUsed,
+                    secondReadFailed,
+                    data.count,
+                    text.length,
+                ].join("|");
+            });
+
+            fetch("https://api.test/upload", {
+                method: "post",
+                headers: [["Content-Type", "application/octet-stream"]],
+                body: new Uint8Array([1, 2, 3, 4]),
+            }).then(async (res) => {
+                const bytes = await res.bytes();
+                results.post = res.status + "|" + Array.from(bytes).join(",");
+            });
+
+            fetch("/fail").catch((err) => {
+                results.fail = err.name + ":" + err.message;
+            });
+
+            fetch("/bad-get", { method: "GET", body: "nope" }).catch((err) => {
+                results.badGet = err.name;
+            });
+            "#,
+        )
+        .unwrap();
+
+        assert!(rt.has_pending_fetches());
+        let reqs = rt.drain_fetch_requests();
+        assert!(!rt.has_pending_fetches());
+        assert_eq!(reqs.len(), 3);
+
+        assert_eq!(reqs[0].url, "https://api.test/v1/items");
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].body, None);
+        assert!(reqs[0].headers.contains(&("x-custom".into(), "abc".into())));
+        assert!(reqs[0]
+            .headers
+            .contains(&("accept".into(), "application/json".into())));
+
+        assert_eq!(reqs[1].url, "https://api.test/upload");
+        assert_eq!(reqs[1].method, "POST");
+        assert_eq!(reqs[1].body.as_deref(), Some(&[1u8, 2, 3, 4][..]));
+
+        assert_eq!(reqs[2].url, "https://api.test/fail");
+
+        rt.hooks()
+            .resolve_fetch(
+                reqs[0].id,
+                crate::FetchResponse {
+                    status: 200,
+                    status_text: "OK".into(),
+                    url: "https://api.test/v1/items".into(),
+                    headers: vec![
+                        ("Content-Type".into(), "application/json".into()),
+                        ("X-Multi".into(), "one".into()),
+                        ("X-Multi".into(), "two".into()),
+                    ],
+                    body: br#"{"count":42}"#.to_vec(),
+                },
+            )
+            .unwrap();
+
+        rt.hooks()
+            .resolve_fetch(
+                reqs[1].id,
+                crate::FetchResponse {
+                    status: 201,
+                    status_text: "Created".into(),
+                    url: "https://api.test/upload".into(),
+                    headers: vec![],
+                    body: vec![9, 8, 7],
+                },
+            )
+            .unwrap();
+
+        rt.hooks()
+            .reject_fetch(reqs[2].id, "network unreachable")
+            .unwrap();
+
+        assert_eq!(
+            rt.eval_to_string("results.get").unwrap(),
+            "true|200|OK|https://api.test/v1/items|application/json|one, two|true|true|42|12"
+        );
+        assert_eq!(rt.eval_to_string("results.post").unwrap(), "201|9,8,7");
+        assert_eq!(
+            rt.eval_to_string("results.fail").unwrap(),
+            "TypeError:network unreachable"
+        );
+        assert_eq!(rt.eval_to_string("results.badGet").unwrap(), "TypeError");
     }
 }

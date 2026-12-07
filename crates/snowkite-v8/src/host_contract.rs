@@ -11,6 +11,7 @@ pub(crate) mod conv;
 use snowkite_state::StorageKind;
 
 use crate::error::EvalError;
+use crate::fetch::FetchResponse;
 use crate::isolate::JsRuntime;
 
 /// One-shot global function registered in the V8 Startup Snapshot and invoked
@@ -71,6 +72,20 @@ impl PageLifecycleEvent {
 /// Typed view over the private Rust -> JS runtime hooks retained by a [`JsRuntime`].
 pub struct RuntimeHooks<'a> {
     runtime: &'a mut JsRuntime,
+}
+
+impl RuntimeHooks<'_> {
+    /// Resolve a pending `fetch()` promise with `response` and flush V8 microtasks.
+    pub fn resolve_fetch(&mut self, id: u32, response: FetchResponse) -> Result<(), EvalError> {
+        self.resolve_fetch_raw(
+            id,
+            response.status,
+            &response.status_text,
+            &response.url,
+            &response.headers,
+            response.body,
+        )
+    }
 }
 
 impl JsRuntime {
@@ -140,10 +155,10 @@ define_runtime_hooks! {
         as DrainLifecycleEvents("drainLifecycleEvents");
 
     /// Invoke a scheduled timer callback by ID and flush V8 microtasks.
-    pub fn invoke_timer(id: u32, keep_callback: bool) as InvokeTimer("invokeTimer");
+    pub(crate) fn invoke_timer(id: u32, keep_callback: bool) as InvokeTimer("invokeTimer");
 
-    /// Resolve a pending `fetch()` promise with response fields and flush V8 microtasks.
-    pub fn resolve_fetch(
+    /// Resolve a pending `fetch()` promise with raw response fields.
+    pub(crate) fn resolve_fetch_raw(
         id: u32,
         status: u16,
         status_text: &str,
