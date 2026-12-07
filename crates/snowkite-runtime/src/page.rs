@@ -78,7 +78,7 @@ impl Page {
         state: &S,
     ) -> RuntimeResult<()> {
         let updated = document_cookie_string(state.cookies(), &self.url)?;
-        self.runtime.set_cookie_string(&updated)?;
+        self.runtime.hooks().set_cookie_string(&updated)?;
         Ok(())
     }
 
@@ -112,17 +112,15 @@ impl Page {
         self.runtime.drain_console_messages()
     }
 
-    /// Drain document lifecycle events recorded by `dom-shim` (e.g. `document.close()`).
-    pub fn drain_lifecycle_events(
-        &mut self,
-    ) -> RuntimeResult<Vec<snowkite_v8::PageLifecycleEvent>> {
-        Ok(self.runtime.drain_lifecycle_events()?)
+    /// Access the typed private Rust -> JS runtime hooks for this page.
+    pub fn hooks(&mut self) -> snowkite_v8::RuntimeHooks<'_> {
+        self.runtime.hooks()
     }
 
     /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`
     /// mutations back into `state` and refresh the script-visible `document.cookie`.
     pub fn sync_state<S: StateProvider>(&mut self, state: &mut S) -> RuntimeResult<()> {
-        let cookie_writes = self.runtime.drain_cookie_writes()?;
+        let cookie_writes = self.runtime.hooks().drain_cookie_writes()?;
         if !cookie_writes.is_empty() {
             for raw in cookie_writes {
                 apply_document_cookie_write(state.cookies_mut(), &raw, &self.url)?;
@@ -131,7 +129,7 @@ impl Page {
         }
 
         let origin = self.url.origin().ascii_serialization();
-        for op in self.runtime.drain_storage_ops()? {
+        for op in self.runtime.hooks().drain_storage_ops()? {
             match op {
                 JsStorageOp::Set { kind, key, value } => {
                     state.storage_mut().set_item(kind, &origin, &key, &value)?;

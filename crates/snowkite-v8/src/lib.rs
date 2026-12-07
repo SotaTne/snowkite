@@ -16,6 +16,7 @@ pub use console::ConsoleMessage;
 pub use dom_shim::{DomShimOptions, JsStorageOp, PageLifecycleEvent};
 pub use error::EvalError;
 pub use fetch::{FetchRequest, FetchResponse};
+pub use host_contract::RuntimeHooks;
 pub use isolate::{init_v8, JsRuntime};
 pub use kitesurf_core::{DocScanner, DomHandle};
 pub use snapshot::{create_js_snapshot, DOM_SHIM_SNAPSHOT};
