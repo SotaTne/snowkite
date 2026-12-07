@@ -10,7 +10,6 @@ mod isolate;
 mod snapshot;
 mod snapshot_gate;
 mod timers;
-mod v8_conv;
 mod value;
 
 pub use console::ConsoleMessage;

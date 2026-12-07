@@ -6,6 +6,8 @@
 //! - [`RuntimeHooks`]: zero-boilerplate typed Rust -> JS call methods accessible
 //!   directly via `JsRuntime::hooks()` and `Page::hooks()`.
 
+pub(crate) mod conv;
+
 use crate::dom_shim::{JsStorageOp, PageLifecycleEvent};
 use crate::error::EvalError;
 use crate::fetch::FetchResponse;

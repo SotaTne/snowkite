@@ -12,11 +12,11 @@ use crate::bridge;
 use crate::console::{ConsoleQueue, ConsoleQueueHandle};
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::fetch::{FetchQueue, FetchQueueHandle};
+use crate::host_contract::conv::{FromHookReturn, ToHookArgs};
 use crate::host_contract::{RuntimeHook, RuntimeHooks};
 use crate::snapshot::DOM_SHIM_SNAPSHOT;
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
 use crate::timers::{TimerQueue, TimerQueueHandle};
-use crate::v8_conv::{FromV8, ToV8Args};
 use crate::value::{JsCallArg, JsValue};
 
 static V8_INIT: Once = Once::new();
@@ -202,13 +202,13 @@ impl JsRuntime {
         RuntimeHooks::new(self)
     }
 
-    pub(crate) fn call_hook<A: ToV8Args, R: FromV8>(
+    pub(crate) fn call_hook<A: ToHookArgs, R: FromHookReturn>(
         &mut self,
         hook: RuntimeHook,
         args: A,
     ) -> Result<R, EvalError> {
         self.with_hooks(R::default_when_unhooked(), |tc, hooks| {
-            let ret = args.with_v8_args(tc, |scope, v8_args| {
+            let ret = args.with_hook_args(tc, |scope, v8_args| {
                 let method = hook.name();
                 let hooks_obj = v8::Local::new(scope, hooks);
                 let key = v8_str(scope, method, "V8 hook key")?;
@@ -221,7 +221,7 @@ impl JsRuntime {
                 Ok(func.call(scope, hooks_obj.into(), v8_args))
             })?;
             let ret = ret.ok_or_else(|| extract_exception(tc))?;
-            R::from_v8(tc, ret)
+            R::from_hook_return(tc, ret)
         })
     }
 
