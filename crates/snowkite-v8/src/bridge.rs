@@ -67,6 +67,7 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "outerHtml", cb_outer_html);
     bind_fn(scope, core_obj, "innerHTML", cb_inner_html);
     bind_fn(scope, core_obj, "innerHtml", cb_inner_html);
+    bind_fn(scope, core_obj, "serializeXml", cb_serialize_xml);
     bind_fn(scope, core_obj, "applyOps", cb_apply_ops);
 
     // Shadow DOM & detached roots
@@ -734,6 +735,18 @@ fn cb_inner_html(
     let node_id = arg_u32(scope, &args, 0);
     let html = dom.inner_html(node_id);
     set_string(scope, &mut rv, &html);
+}
+
+fn cb_serialize_xml(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    let scripted_names = arg_string(scope, &args, 1);
+    let xml = dom.serialize_xml(node_id, &scripted_names);
+    set_string(scope, &mut rv, &xml);
 }
 
 fn cb_attach_shadow(
