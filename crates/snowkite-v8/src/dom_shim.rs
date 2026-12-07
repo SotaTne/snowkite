@@ -218,4 +218,51 @@ mod tests {
 
         assert_eq!(out, "global-ping|window-ping|window-ping|global-load");
     }
+
+    #[test]
+    fn dom_shim_xml_serializer_handles_doctypes_nodes_and_invalid_inputs() {
+        let dom = DomHandle::new(
+            r#"<!DOCTYPE html><html><head><title>Ser</title></head><body><div id="x">a &amp; b</div><!-- note --></body></html>"#,
+            "https://xml.example/",
+        );
+        let opts = DomShimOptions::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                const s = new XMLSerializer();
+                const dtHtml5 = document.implementation.createDocumentType("html", "", "");
+                const dtHtml4 = document.implementation.createDocumentType(
+                    "html",
+                    "-//W3C//DTD HTML 4.01//EN",
+                    "http://www.w3.org/TR/html4/strict.dtd"
+                );
+                const dtSystem = document.implementation.createDocumentType("svg", "", "svg.dtd");
+                const textNode = document.createTextNode("1 < 2 & 3 > 0");
+                const commentNode = document.createComment("hello");
+                let invalidErr = "";
+                try { s.serializeToString(null); } catch (e) { invalidErr = e.name; }
+                let missingArgErr = "";
+                try { s.serializeToString(); } catch (e) { missingArgErr = e.name; }
+
+                [
+                    s.serializeToString(dtHtml5),
+                    s.serializeToString(dtHtml4),
+                    s.serializeToString(dtSystem),
+                    s.serializeToString(document.getElementById("x")),
+                    s.serializeToString(textNode),
+                    s.serializeToString(commentNode),
+                    invalidErr,
+                    missingArgErr,
+                ].join("|");
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(
+            out,
+            r#"<!DOCTYPE html>|<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">|<!DOCTYPE svg SYSTEM "svg.dtd">|<div id="x">a &amp; b</div>|1 &lt; 2 &amp; 3 &gt; 0|<!--hello-->|TypeError|TypeError"#
+        );
+    }
 }
