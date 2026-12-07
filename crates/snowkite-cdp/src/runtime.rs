@@ -411,7 +411,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let Some(page) = self.targets[idx].page.as_mut() else {
             return;
         };
-        let drained = page.drain_lifecycle_events().unwrap_or_default();
+        let drained = page.hooks().drain_lifecycle_events().unwrap_or_default();
         let target = &self.targets[idx];
         if drained.is_empty() || !target.page_events_enabled {
             return;

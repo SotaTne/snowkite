@@ -30,6 +30,13 @@ impl ConsoleQueue {
     }
 }
 
+impl crate::isolate::JsRuntime {
+    /// Drain all `console.*` messages emitted by page scripts in FIFO order.
+    pub fn drain_console_messages(&self) -> Vec<ConsoleMessage> {
+        self.console().borrow_mut().drain()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

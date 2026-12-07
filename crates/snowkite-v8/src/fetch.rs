@@ -73,6 +73,19 @@ impl FetchQueue {
     }
 }
 
+impl crate::isolate::JsRuntime {
+    /// Return `true` if page scripts have queued at least one un-drained `fetch()` request
+    /// (pure Rust O(1) check, never enters V8).
+    pub fn has_pending_fetches(&self) -> bool {
+        self.fetches().borrow().has_pending()
+    }
+
+    /// Drain all outbound `fetch()` requests queued by page scripts in FIFO order.
+    pub fn drain_fetch_requests(&self) -> Vec<FetchRequest> {
+        self.fetches().borrow_mut().drain_pending()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

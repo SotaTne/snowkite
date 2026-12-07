@@ -11,11 +11,12 @@ use kitesurf_core::DomHandle;
 use crate::bridge;
 use crate::console::{ConsoleQueue, ConsoleQueueHandle};
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
-use crate::fetch::{FetchQueue, FetchQueueHandle, FetchResponse};
-use crate::host_contract::RuntimeHook;
+use crate::fetch::{FetchQueue, FetchQueueHandle};
+use crate::host_contract::{RuntimeHook, RuntimeHooks};
 use crate::snapshot::DOM_SHIM_SNAPSHOT;
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
 use crate::timers::{TimerQueue, TimerQueueHandle};
+use crate::v8_conv::{FromV8, ToV8Args};
 use crate::value::{JsCallArg, JsValue};
 
 static V8_INIT: Once = Once::new();
@@ -196,128 +197,31 @@ impl JsRuntime {
         Ok(())
     }
 
-    pub(crate) fn call_hook_string_vec(
+    /// Access the typed private Rust -> JS runtime hooks for this isolate.
+    pub fn hooks(&mut self) -> RuntimeHooks<'_> {
+        RuntimeHooks::new(self)
+    }
+
+    pub(crate) fn call_hook<A: ToV8Args, R: FromV8>(
         &mut self,
         hook: RuntimeHook,
-    ) -> Result<Vec<String>, EvalError> {
-        self.with_hooks(Vec::new(), |tc, hooks| {
-            let ret = invoke_hook(tc, hooks, hook, &[])?;
-            let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
-                return Ok(Vec::new());
-            };
-            Ok((0..arr.length())
-                .filter_map(|i| {
-                    arr.get_index(tc, i)
-                        .and_then(|elem| elem.to_string(tc))
-                        .map(|s| s.to_rust_string_lossy(tc))
-                })
-                .collect())
-        })
-    }
-
-    pub(crate) fn call_hook_string_tuples(
-        &mut self,
-        hook: RuntimeHook,
-    ) -> Result<Vec<[String; 4]>, EvalError> {
-        self.with_hooks(Vec::new(), |tc, hooks| {
-            let ret = invoke_hook(tc, hooks, hook, &[])?;
-            let Ok(arr) = v8::Local::<v8::Array>::try_from(ret) else {
-                return Ok(Vec::new());
-            };
-            Ok((0..arr.length())
-                .filter_map(|i| {
-                    let tuple = arr
-                        .get_index(tc, i)
-                        .and_then(|entry| v8::Local::<v8::Array>::try_from(entry).ok())
-                        .filter(|t| t.length() >= 4)?;
-                    Some(std::array::from_fn(|j| {
-                        tuple
-                            .get_index(tc, j as u32)
-                            .and_then(|val| val.to_string(tc))
-                            .map(|s| s.to_rust_string_lossy(tc))
-                            .unwrap_or_default()
-                    }))
-                })
-                .collect())
-        })
-    }
-
-    pub(crate) fn call_hook_with_string(
-        &mut self,
-        hook: RuntimeHook,
-        arg: &str,
-    ) -> Result<(), EvalError> {
-        self.with_hooks((), |tc, hooks| {
-            let v8_arg = v8_str(tc, arg, "V8 hook argument")?;
-            invoke_hook(tc, hooks, hook, &[v8_arg.into()])?;
-            Ok(())
-        })
-    }
-
-    pub(crate) fn call_hook_invoke_timer(
-        &mut self,
-        id: u32,
-        keep_callback: bool,
-    ) -> Result<(), EvalError> {
-        self.with_hooks((), |tc, hooks| {
-            let v8_id = v8::Integer::new_from_unsigned(tc, id);
-            let v8_keep = v8::Boolean::new(tc, keep_callback);
-            invoke_hook(
-                tc,
-                hooks,
-                RuntimeHook::InvokeTimer,
-                &[v8_id.into(), v8_keep.into()],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub(crate) fn call_hook_resolve_fetch(
-        &mut self,
-        id: u32,
-        response: FetchResponse,
-    ) -> Result<(), EvalError> {
-        self.with_hooks((), |tc, hooks| {
-            let v8_id = v8::Integer::new_from_unsigned(tc, id);
-            let v8_status = v8::Integer::new_from_unsigned(tc, u32::from(response.status));
-            let v8_status_text = v8_str(tc, &response.status_text, "V8 statusText")?;
-            let v8_url = v8_str(tc, &response.url, "V8 response url")?;
-            let v8_headers = v8_string_pairs(tc, &response.headers, "V8 header")?;
-
-            let body_len = response.body.len();
-            let store = v8::ArrayBuffer::new_backing_store_from_vec(response.body).make_shared();
-            let ab = v8::ArrayBuffer::with_backing_store(tc, &store);
-            let v8_body = v8::Uint8Array::new(tc, ab, 0, body_len)
-                .ok_or_else(|| EvalError::message("failed to allocate V8 response body"))?;
-
-            invoke_hook(
-                tc,
-                hooks,
-                RuntimeHook::ResolveFetch,
-                &[
-                    v8_id.into(),
-                    v8_status.into(),
-                    v8_status_text.into(),
-                    v8_url.into(),
-                    v8_headers.into(),
-                    v8_body.into(),
-                ],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub(crate) fn call_hook_reject_fetch(&mut self, id: u32, error: &str) -> Result<(), EvalError> {
-        self.with_hooks((), |tc, hooks| {
-            let v8_id = v8::Integer::new_from_unsigned(tc, id);
-            let v8_err = v8_str(tc, error, "V8 fetch error")?;
-            invoke_hook(
-                tc,
-                hooks,
-                RuntimeHook::RejectFetch,
-                &[v8_id.into(), v8_err.into()],
-            )?;
-            Ok(())
+        args: A,
+    ) -> Result<R, EvalError> {
+        self.with_hooks(R::default_when_unhooked(), |tc, hooks| {
+            let ret = args.with_v8_args(tc, |scope, v8_args| {
+                let method = hook.name();
+                let hooks_obj = v8::Local::new(scope, hooks);
+                let key = v8_str(scope, method, "V8 hook key")?;
+                let val = hooks_obj.get(scope, key.into()).ok_or_else(|| {
+                    EvalError::message(format!("missing runtime hook `{method}`"))
+                })?;
+                let func = v8::Local::<v8::Function>::try_from(val).map_err(|_| {
+                    EvalError::message(format!("runtime hook `{method}` is not a function"))
+                })?;
+                Ok(func.call(scope, hooks_obj.into(), v8_args))
+            })?;
+            let ret = ret.ok_or_else(|| extract_exception(tc))?;
+            R::from_v8(tc, ret)
         })
     }
 
@@ -561,24 +465,6 @@ fn unwrap_settled_promise<'s>(
         }
         v8::PromiseState::Pending => Ok(value),
     }
-}
-
-fn invoke_hook<'s>(
-    tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, 's, v8::HandleScope<'_>>>,
-    hooks: &v8::Global<v8::Object>,
-    hook: RuntimeHook,
-    args: &[v8::Local<'s, v8::Value>],
-) -> Result<v8::Local<'s, v8::Value>, EvalError> {
-    let method = hook.name();
-    let hooks_obj = v8::Local::new(tc, hooks);
-    let key = v8_str(tc, method, "V8 hook key")?;
-    let val = hooks_obj
-        .get(tc, key.into())
-        .ok_or_else(|| EvalError::message(format!("missing runtime hook `{method}`")))?;
-    let func = v8::Local::<v8::Function>::try_from(val)
-        .map_err(|_| EvalError::message(format!("runtime hook `{method}` is not a function")))?;
-    func.call(tc, hooks_obj.into(), args)
-        .ok_or_else(|| extract_exception(tc))
 }
 
 fn new_options_object<'s>(

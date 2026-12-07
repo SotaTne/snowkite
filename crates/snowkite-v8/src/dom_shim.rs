@@ -4,8 +4,7 @@ use kitesurf_core::DomHandle;
 use snowkite_state::StorageKind;
 
 use crate::error::EvalError;
-use crate::fetch::{FetchRequest, FetchResponse};
-use crate::host_contract::{RuntimeHook, BOOTSTRAP_HOOK};
+use crate::host_contract::BOOTSTRAP_HOOK;
 use crate::isolate::JsRuntime;
 
 /// A single mutation recorded from JS `localStorage` / `sessionStorage`.
@@ -83,91 +82,6 @@ impl JsRuntime {
             ],
         )?;
         Ok(rt)
-    }
-
-    /// Drain raw `document.cookie = "..."` writes queued by page scripts.
-    pub fn drain_cookie_writes(&mut self) -> Result<Vec<String>, EvalError> {
-        self.call_hook_string_vec(RuntimeHook::DrainCookieWrites)
-    }
-
-    /// Replace the script-visible `document.cookie` snapshot inside `dom-shim`.
-    pub fn set_cookie_string(&mut self, cookie_string: &str) -> Result<(), EvalError> {
-        self.call_hook_with_string(RuntimeHook::SetCookieString, cookie_string)
-    }
-
-    /// Drain Web Storage mutations recorded from `localStorage` / `sessionStorage`.
-    pub fn drain_storage_ops(&mut self) -> Result<Vec<JsStorageOp>, EvalError> {
-        let raw_ops = self.call_hook_string_tuples(RuntimeHook::DrainStorageOps)?;
-        let mut ops = Vec::with_capacity(raw_ops.len());
-        for [area_str, op_str, key, value] in raw_ops {
-            let kind = match area_str.as_str() {
-                "local" => StorageKind::Local,
-                "session" => StorageKind::Session,
-                _ => continue,
-            };
-            match op_str.as_str() {
-                "set" => ops.push(JsStorageOp::Set { kind, key, value }),
-                "remove" => ops.push(JsStorageOp::Remove { kind, key }),
-                "clear" => ops.push(JsStorageOp::Clear { kind }),
-                _ => {}
-            }
-        }
-        Ok(ops)
-    }
-    /// Return the remaining delay in milliseconds until the earliest pending timer,
-    /// or `None` if idle (pure Rust O(1) check, never enters V8).
-    pub fn next_timer_delay_ms(&self) -> Option<u64> {
-        self.timers().borrow().next_delay_ms()
-    }
-
-    /// Deterministically advance this runtime's virtual timer clock by `delta_ms`,
-    /// firing due timers in HTML order (flushing V8 microtasks between each
-    /// macrotask) up to `max_tasks` callbacks.
-    pub fn advance_timers(&mut self, delta_ms: u64, max_tasks: usize) -> Result<usize, EvalError> {
-        let timers = self.timers().clone();
-        crate::timers::advance(&timers, delta_ms, max_tasks, |due| {
-            self.call_hook_invoke_timer(due.id, due.keep_callback)
-        })
-    }
-
-    /// Return `true` if page scripts have queued at least one un-drained `fetch()` request
-    /// (pure Rust O(1) check, never enters V8).
-    pub fn has_pending_fetches(&self) -> bool {
-        self.fetches().borrow().has_pending()
-    }
-
-    /// Drain all outbound `fetch()` requests queued by page scripts in FIFO order.
-    pub fn drain_fetch_requests(&self) -> Vec<FetchRequest> {
-        self.fetches().borrow_mut().drain_pending()
-    }
-
-    /// Resolve a pending `fetch()` promise with `response` and flush V8 microtasks.
-    pub fn resolve_fetch(&mut self, id: u32, response: FetchResponse) -> Result<(), EvalError> {
-        self.call_hook_resolve_fetch(id, response)
-    }
-
-    /// Reject a pending `fetch()` promise with a `TypeError(error)` and flush V8 microtasks.
-    pub fn reject_fetch(&mut self, id: u32, error: &str) -> Result<(), EvalError> {
-        self.call_hook_reject_fetch(id, error)
-    }
-
-    /// Drain all `console.*` messages emitted by page scripts in FIFO order.
-    pub fn drain_console_messages(&self) -> Vec<crate::console::ConsoleMessage> {
-        self.console().borrow_mut().drain()
-    }
-
-    /// Drain document lifecycle events recorded by `dom-shim` (e.g. `document.close()`).
-    pub fn drain_lifecycle_events(&mut self) -> Result<Vec<PageLifecycleEvent>, EvalError> {
-        let raw = self.call_hook_string_vec(RuntimeHook::DrainLifecycleEvents)?;
-        let mut events = Vec::with_capacity(raw.len());
-        for name in raw {
-            match name.as_str() {
-                "DOMContentLoaded" => events.push(PageLifecycleEvent::DomContentLoaded),
-                "load" => events.push(PageLifecycleEvent::Load),
-                _ => {}
-            }
-        }
-        Ok(events)
     }
 }
 
@@ -358,35 +272,39 @@ mod tests {
         assert_eq!(reqs[2].url, "https://api.test/fail");
 
         // Settle all three requests from Rust.
-        rt.resolve_fetch(
-            reqs[0].id,
-            crate::FetchResponse {
-                status: 200,
-                status_text: "OK".into(),
-                url: "https://api.test/v1/items".into(),
-                headers: vec![
-                    ("Content-Type".into(), "application/json".into()),
-                    ("X-Multi".into(), "one".into()),
-                    ("X-Multi".into(), "two".into()),
-                ],
-                body: br#"{"count":42}"#.to_vec(),
-            },
-        )
-        .unwrap();
+        rt.hooks()
+            .resolve_fetch(
+                reqs[0].id,
+                crate::FetchResponse {
+                    status: 200,
+                    status_text: "OK".into(),
+                    url: "https://api.test/v1/items".into(),
+                    headers: vec![
+                        ("Content-Type".into(), "application/json".into()),
+                        ("X-Multi".into(), "one".into()),
+                        ("X-Multi".into(), "two".into()),
+                    ],
+                    body: br#"{"count":42}"#.to_vec(),
+                },
+            )
+            .unwrap();
 
-        rt.resolve_fetch(
-            reqs[1].id,
-            crate::FetchResponse {
-                status: 201,
-                status_text: "Created".into(),
-                url: "https://api.test/upload".into(),
-                headers: vec![],
-                body: vec![9, 8, 7],
-            },
-        )
-        .unwrap();
+        rt.hooks()
+            .resolve_fetch(
+                reqs[1].id,
+                crate::FetchResponse {
+                    status: 201,
+                    status_text: "Created".into(),
+                    url: "https://api.test/upload".into(),
+                    headers: vec![],
+                    body: vec![9, 8, 7],
+                },
+            )
+            .unwrap();
 
-        rt.reject_fetch(reqs[2].id, "network unreachable").unwrap();
+        rt.hooks()
+            .reject_fetch(reqs[2].id, "network unreachable")
+            .unwrap();
 
         assert_eq!(
             rt.eval_to_string("results.get").unwrap(),
