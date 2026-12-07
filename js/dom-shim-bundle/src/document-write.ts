@@ -58,10 +58,18 @@ function runInlineScripts(doc: DocumentLike): void {
   }
 }
 
-export function installDocumentWrite(ctx: BootstrapContext): void {
-  const { global, core } = ctx;
+export interface DocumentLifecycleHooks {
+  drainLifecycleEvents: () => string[];
+}
+
+export function installDocumentWrite(ctx: BootstrapContext): DocumentLifecycleHooks {
+  const { global } = ctx;
   const doc = global.document as DocumentLike | undefined;
-  if (!doc || typeof doc !== "object") return;
+  const lifecycleEvents: string[] = [];
+
+  if (!doc || typeof doc !== "object") {
+    return { drainLifecycleEvents: () => [] };
+  }
 
   const origOpen = typeof doc.open === "function" ? doc.open : null;
   const origWrite = typeof doc.write === "function" ? doc.write : null;
@@ -126,7 +134,9 @@ export function installDocumentWrite(ctx: BootstrapContext): void {
 
     origClose?.apply(this);
 
-    const EventCtor = global.Event as (new (type: string, init?: { bubbles?: boolean }) => unknown) | undefined;
+    const EventCtor = global.Event as
+      | (new (type: string, init?: { bubbles?: boolean }) => unknown)
+      | undefined;
     if (typeof EventCtor === "function") {
       try {
         doc.dispatchEvent?.(new EventCtor("DOMContentLoaded", { bubbles: true }));
@@ -137,6 +147,11 @@ export function installDocumentWrite(ctx: BootstrapContext): void {
       } catch {}
     }
 
-    core.notifyDocumentClosed?.();
+    lifecycleEvents.push("DOMContentLoaded", "load");
+  };
+
+  return {
+    drainLifecycleEvents: () =>
+      lifecycleEvents.length === 0 ? [] : lifecycleEvents.splice(0, lifecycleEvents.length),
   };
 }

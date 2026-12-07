@@ -4,7 +4,6 @@ use kitesurf_core::DomHandle;
 
 use crate::console::ConsoleQueueHandle;
 use crate::fetch::FetchQueueHandle;
-use crate::isolate::DocumentClosedFlag;
 use crate::timers::TimerQueueHandle;
 use crate::value::JsValue;
 
@@ -97,12 +96,6 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "clearTimer", cb_clear_timer);
     bind_fn(scope, core_obj, "enqueueFetch", cb_enqueue_fetch);
     bind_fn(scope, core_obj, "consoleCall", cb_console_call);
-    bind_fn(
-        scope,
-        core_obj,
-        "notifyDocumentClosed",
-        cb_notify_document_closed,
-    );
 
     core_obj
 }
@@ -203,17 +196,6 @@ fn cb_console_call<'a>(
         values.push(JsValue::from_v8(scope, args.get(i)));
     }
     console.borrow_mut().push(kind, values);
-}
-
-fn cb_notify_document_closed(
-    scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments,
-    _rv: v8::ReturnValue,
-) {
-    let flag = scope
-        .get_slot::<DocumentClosedFlag>()
-        .expect("missing DocumentClosedFlag isolate slot");
-    flag.mark();
 }
 
 fn arg_string_pairs(

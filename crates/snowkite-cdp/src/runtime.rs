@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use snowkite_io::{Clock, HttpTransport};
-use snowkite_runtime::{JsCallArg, JsValue};
+use snowkite_runtime::{JsCallArg, JsValue, PageLifecycleEvent};
 use snowkite_state::StateProvider;
 
 use crate::connection::CdpConnection;
@@ -319,7 +319,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let eval_res = page.eval_with_object_id(&params.expression, retain);
         let _ = page.sync_state(self.browser.state_mut());
         self.flush_console_events(idx, session_id, events);
-        self.flush_document_closed_events(idx, session_id, events);
+        self.flush_lifecycle_events(idx, session_id, events);
         Ok(self.format_eval_result(eval_res, params.return_by_value))
     }
 
@@ -362,7 +362,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         );
         let _ = page.sync_state(self.browser.state_mut());
         self.flush_console_events(idx, session_id, events);
-        self.flush_document_closed_events(idx, session_id, events);
+        self.flush_lifecycle_events(idx, session_id, events);
         Ok(self.format_eval_result(eval_res, params.return_by_value))
     }
 
@@ -402,40 +402,47 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         }
     }
 
-    fn flush_document_closed_events(
-        &self,
+    fn flush_lifecycle_events(
+        &mut self,
         idx: usize,
         session_id: Option<&str>,
         events: &mut Vec<CdpEvent>,
     ) {
-        let target = &self.targets[idx];
-        let Some(page) = target.page.as_ref() else {
+        let Some(page) = self.targets[idx].page.as_mut() else {
             return;
         };
-        if !page.take_document_closed() || !target.page_events_enabled {
+        let drained = page.drain_lifecycle_events().unwrap_or_default();
+        let target = &self.targets[idx];
+        if drained.is_empty() || !target.page_events_enabled {
             return;
         }
         let sid = session_id.map(str::to_owned);
         let ts = self.clock.now_ms() as f64 / 1000.0;
-        if target.lifecycle_events_enabled {
-            for phase in ["DOMContentLoaded", "load"] {
+        let mut saw_load = false;
+        for phase in drained {
+            if phase == PageLifecycleEvent::Load {
+                saw_load = true;
+            }
+            if target.lifecycle_events_enabled {
                 events.push(CdpEvent::new(
                     CdpEventName::LifecycleEvent,
                     json!({
                         "frameId": target.frame_id,
                         "loaderId": target.loader_id,
-                        "name": phase,
+                        "name": phase.as_str(),
                         "timestamp": ts,
                     }),
                     sid.clone(),
                 ));
             }
         }
-        events.push(CdpEvent::new(
-            CdpEventName::LoadEventFired,
-            json!({ "timestamp": ts }),
-            sid,
-        ));
+        if saw_load {
+            events.push(CdpEvent::new(
+                CdpEventName::LoadEventFired,
+                json!({ "timestamp": ts }),
+                sid,
+            ));
+        }
     }
 
     fn format_eval_result(

@@ -39,6 +39,7 @@ export interface SnowkiteRuntimeHooks {
   drainCookieWrites: () => string[];
   setCookieString: (s: string) => void;
   drainStorageOps: () => StorageOpTuple[];
+  drainLifecycleEvents: () => string[];
   invokeTimer: InvokeTimerHook;
   resolveFetch: ResolveFetchHook;
   rejectFetch: RejectFetchHook;
@@ -72,11 +73,11 @@ export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
     // 2. Compose Snowkite Web API extensions via the unified `BootstrapContext`.
     const ctx: BootstrapContext = { global, core, opts };
     installWindowGlobals(ctx);
-    installDocumentWrite(ctx);
     return {
       drainCookieWrites: bag.drainCookieWrites,
       setCookieString: bag.setCookieString,
       ...installWebStorage(ctx),
+      ...installDocumentWrite(ctx),
       ...installTimers(ctx),
       ...installFetch(ctx),
     };

@@ -112,9 +112,11 @@ impl Page {
         self.runtime.drain_console_messages()
     }
 
-    /// Return `true` if `document.close()` was called since the last check.
-    pub fn take_document_closed(&self) -> bool {
-        self.runtime.take_document_closed()
+    /// Drain document lifecycle events recorded by `dom-shim` (e.g. `document.close()`).
+    pub fn drain_lifecycle_events(
+        &mut self,
+    ) -> RuntimeResult<Vec<snowkite_v8::PageLifecycleEvent>> {
+        Ok(self.runtime.drain_lifecycle_events()?)
     }
 
     /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`

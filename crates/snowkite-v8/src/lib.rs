@@ -13,7 +13,7 @@ mod timers;
 mod value;
 
 pub use console::ConsoleMessage;
-pub use dom_shim::{DomShimOptions, JsStorageOp};
+pub use dom_shim::{DomShimOptions, JsStorageOp, PageLifecycleEvent};
 pub use error::EvalError;
 pub use fetch::{FetchRequest, FetchResponse};
 pub use isolate::{init_v8, JsRuntime};
