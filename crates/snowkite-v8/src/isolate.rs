@@ -9,10 +9,11 @@ use kitesurf_core::DomHandle;
 
 use crate::bridge;
 use crate::console::{ConsoleQueue, ConsoleQueueHandle};
+use crate::dom_shim::{DomShimOptions, BOOTSTRAP_HOOK};
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::fetch::{FetchQueue, FetchQueueHandle};
 use crate::host_contract::conv::{FromHookReturn, ToHookArgs};
-use crate::host_contract::{DomShimOptions, RuntimeHook, BOOTSTRAP_HOOK};
+use crate::host_contract::RuntimeHook;
 use crate::snapshot::{init_v8, DOM_SHIM_SNAPSHOT};
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
 use crate::timers::{TimerQueue, TimerQueueHandle};
@@ -91,17 +92,9 @@ impl JsRuntime {
         let params = v8::CreateParams::default()
             .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
         let mut rt = Self::create_raw(dom, params, SnapshotKey::DomShim);
-        rt.bootstrap_dom_shim(
-            BOOTSTRAP_HOOK,
-            &[
-                ("pageUrl", &opts.page_url),
-                ("initialCookieString", &opts.initial_cookie_string),
-            ],
-            &[
-                ("initialLocalStorage", &opts.initial_local_storage),
-                ("initialSessionStorage", &opts.initial_session_storage),
-            ],
-        )?;
+        let strings = opts.string_entries();
+        let pairs = opts.pair_entries();
+        rt.bootstrap_dom_shim(BOOTSTRAP_HOOK, &strings, &pairs)?;
         Ok(rt)
     }
 

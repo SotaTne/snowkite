@@ -1,4 +1,4 @@
-//! Single source of truth for the private JS <-> Rust bootstrap & hook contract.
+//! Single source of truth for the private Rust -> JS runtime hook contract.
 //!
 //! Declaring every hook once in [`define_runtime_hooks!`] generates both:
 //! - [`RuntimeHook`]: the exhaustive hook enum verified 1-to-1 against JS
@@ -8,66 +8,10 @@
 
 pub(crate) mod conv;
 
-use snowkite_state::StorageKind;
-
+use crate::dom_shim::{JsStorageOp, PageLifecycleEvent};
 use crate::error::EvalError;
 use crate::fetch::FetchResponse;
 use crate::isolate::JsRuntime;
-
-/// One-shot global function registered in the V8 Startup Snapshot and invoked
-/// once per isolate to wire `dom-shim` + Web API extensions.
-pub(crate) const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
-
-/// Options passed to Kitesurf's `buildDocument(core, opts)` and Web Storage bootstrap.
-#[derive(Debug, Clone, Default)]
-pub struct DomShimOptions {
-    pub page_url: String,
-    pub initial_cookie_string: String,
-    pub initial_local_storage: Vec<(String, String)>,
-    pub initial_session_storage: Vec<(String, String)>,
-}
-
-impl DomShimOptions {
-    pub fn for_url(page_url: impl Into<String>) -> Self {
-        Self {
-            page_url: page_url.into(),
-            ..Self::default()
-        }
-    }
-}
-
-/// A single mutation recorded from JS `localStorage` / `sessionStorage`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JsStorageOp {
-    Set {
-        kind: StorageKind,
-        key: String,
-        value: String,
-    },
-    Remove {
-        kind: StorageKind,
-        key: String,
-    },
-    Clear {
-        kind: StorageKind,
-    },
-}
-
-/// Typed document lifecycle event emitted from `dom-shim` (e.g. `document.close()`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PageLifecycleEvent {
-    DomContentLoaded,
-    Load,
-}
-
-impl PageLifecycleEvent {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::DomContentLoaded => "DOMContentLoaded",
-            Self::Load => "load",
-        }
-    }
-}
 
 /// Typed view over the private Rust -> JS runtime hooks retained by a [`JsRuntime`].
 pub struct RuntimeHooks<'a> {
