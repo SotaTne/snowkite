@@ -1,22 +1,19 @@
 //! RAII V8 isolate/context ownership, scoped execution, and `dom-shim` bootstrap.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
 use crate::bridge;
-use crate::console::{ConsoleQueue, ConsoleQueueHandle};
 use crate::dom_shim::{DomShimOptions, BOOTSTRAP_HOOK};
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
-use crate::fetch::{FetchQueue, FetchQueueHandle};
+use crate::host_callbacks::HostCallbacksHandle;
 use crate::host_contract::conv::{FromHookReturn, ToHookArgs};
 use crate::host_contract::RuntimeHook;
 use crate::snapshot::{init_v8, DOM_SHIM_SNAPSHOT};
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
-use crate::timers::{TimerQueue, TimerQueueHandle};
 use crate::value::{JsCallArg, JsValue};
 
 /// Owns a `v8::OwnedIsolate`, its `v8::Global<v8::Context>`, and optional private
@@ -53,16 +50,13 @@ pub struct JsRuntime {
     v8: V8Context,
     dom: Rc<DomHandle>,
     unhandled_rejections: UnhandledRejections,
-    timers: TimerQueueHandle,
-    fetches: FetchQueueHandle,
-    console: ConsoleQueueHandle,
     next_object_id: u64,
 }
 
 impl JsRuntime {
     /// Create a fresh stateless V8 isolate and bind `dom` onto `globalThis.__ksCore`.
-    pub fn new(dom: DomHandle) -> Self {
-        let mut rt = Self::create_raw(dom, v8::CreateParams::default(), SnapshotKey::Default);
+    pub fn new(dom: DomHandle, host: HostCallbacksHandle) -> Self {
+        let mut rt = Self::create_raw(dom, v8::CreateParams::default(), SnapshotKey::Default, host);
         rt.install_global_core_bridge();
         rt
     }
@@ -70,60 +64,59 @@ impl JsRuntime {
     /// Create a fresh stateless V8 isolate from a pure-JS Startup Snapshot
     /// (created by [`crate::create_js_snapshot`]) and bind `dom` onto
     /// `globalThis.__ksCore`.
-    pub fn from_snapshot(dom: DomHandle, snapshot: impl Into<Cow<'static, [u8]>>) -> Self {
+    pub fn from_snapshot(
+        dom: DomHandle,
+        snapshot: impl Into<Cow<'static, [u8]>>,
+        host: HostCallbacksHandle,
+    ) -> Self {
         let snapshot = snapshot.into();
         let key = SnapshotKey::from_bytes(&snapshot, DOM_SHIM_SNAPSHOT);
         let params = v8::CreateParams::default().snapshot_blob(v8::StartupData::from(snapshot));
-        let mut rt = Self::create_raw(dom, params, key);
+        let mut rt = Self::create_raw(dom, params, key, host);
         rt.install_global_core_bridge();
         rt
     }
 
     /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
-    /// Startup Snapshot and wire `document` / `window` using `dom.base_url()`.
-    pub fn with_dom_shim(dom: DomHandle) -> Result<Self, EvalError> {
-        let opts = DomShimOptions::for_url(dom.base_url());
-        Self::with_dom_shim_options(dom, &opts)
-    }
-
-    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
-    /// Startup Snapshot with explicit [`DomShimOptions`].
-    pub fn with_dom_shim_options(dom: DomHandle, opts: &DomShimOptions) -> Result<Self, EvalError> {
+    /// Startup Snapshot with explicit [`DomShimOptions`] and a caller-supplied
+    /// [`HostCallbacksHandle`].
+    pub fn with_dom_shim(
+        dom: DomHandle,
+        opts: &DomShimOptions,
+        host: HostCallbacksHandle,
+    ) -> Result<Self, EvalError> {
         let params = v8::CreateParams::default()
             .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
-        let mut rt = Self::create_raw(dom, params, SnapshotKey::DomShim);
+        let mut rt = Self::create_raw(dom, params, SnapshotKey::DomShim, host);
         let strings = opts.string_entries();
         let pairs = opts.pair_entries();
         rt.bootstrap_dom_shim(BOOTSTRAP_HOOK, &strings, &pairs)?;
         Ok(rt)
     }
 
-    fn create_raw(dom: DomHandle, params: v8::CreateParams, key: SnapshotKey) -> Self {
+    fn create_raw(
+        dom: DomHandle,
+        params: v8::CreateParams,
+        key: SnapshotKey,
+        host: HostCallbacksHandle,
+    ) -> Self {
         init_v8();
         let snapshot_guard = acquire_isolate(key);
 
         let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
-        let timers = Rc::new(RefCell::new(TimerQueue::default()));
-        let fetches = Rc::new(RefCell::new(FetchQueue::default()));
-        let console = Rc::new(RefCell::new(ConsoleQueue::default()));
 
         let mut isolate = v8::Isolate::new(params);
         isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
         isolate.set_promise_reject_callback(promise_reject_callback);
         isolate.set_slot(Rc::clone(&dom));
         isolate.set_slot(unhandled_rejections.clone());
-        isolate.set_slot(Rc::clone(&timers));
-        isolate.set_slot(Rc::clone(&fetches));
-        isolate.set_slot(Rc::clone(&console));
+        isolate.set_slot(host);
 
         Self {
             v8: V8Context::new(isolate, snapshot_guard),
             dom,
             unhandled_rejections,
-            timers,
-            fetches,
-            console,
             next_object_id: 1,
         }
     }
@@ -242,18 +235,6 @@ impl JsRuntime {
                 .collect())
         })
         .unwrap_or_default()
-    }
-
-    pub(crate) fn timers(&self) -> &TimerQueueHandle {
-        &self.timers
-    }
-
-    pub(crate) fn fetches(&self) -> &FetchQueueHandle {
-        &self.fetches
-    }
-
-    pub(crate) fn console(&self) -> &ConsoleQueueHandle {
-        &self.console
     }
 
     /// Borrow the underlying `kitesurf_core::DomHandle`.
@@ -486,11 +467,12 @@ fn new_options_object<'s>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_callbacks::test_host;
 
     #[test]
     fn eval_basic_js() {
         let dom = DomHandle::new("<html><body>hello</body></html>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom);
+        let mut rt = JsRuntime::new(dom, test_host());
         assert_eq!(rt.eval_to_string("1 + 2").unwrap(), "3");
     }
 
@@ -498,7 +480,10 @@ mod tests {
     fn isolates_are_stateless_and_isolated() {
         // Sequential sessions on the same thread: drop rt_a before creating rt_b.
         {
-            let mut rt_a = JsRuntime::new(DomHandle::new("<p>A</p>", "https://a.example/"));
+            let mut rt_a = JsRuntime::new(
+                DomHandle::new("<p>A</p>", "https://a.example/"),
+                test_host(),
+            );
             rt_a.eval_to_string("globalThis.shared = 42").unwrap();
             assert_eq!(rt_a.eval_to_string("globalThis.shared").unwrap(), "42");
             assert_eq!(
@@ -507,7 +492,10 @@ mod tests {
             );
         }
         {
-            let mut rt_b = JsRuntime::new(DomHandle::new("<p>B</p>", "https://b.example/"));
+            let mut rt_b = JsRuntime::new(
+                DomHandle::new("<p>B</p>", "https://b.example/"),
+                test_host(),
+            );
             assert_eq!(
                 rt_b.eval_to_string("typeof globalThis.shared").unwrap(),
                 "undefined"
@@ -520,12 +508,18 @@ mod tests {
 
         // Concurrent sessions on separate threads.
         let t1 = std::thread::spawn(|| {
-            let mut rt = JsRuntime::new(DomHandle::new("<p>T1</p>", "https://t1.example/"));
+            let mut rt = JsRuntime::new(
+                DomHandle::new("<p>T1</p>", "https://t1.example/"),
+                test_host(),
+            );
             rt.eval_to_string("globalThis.tag = 't1'; __ksCore.baseUrl() + '|' + globalThis.tag")
                 .unwrap()
         });
         let t2 = std::thread::spawn(|| {
-            let mut rt = JsRuntime::new(DomHandle::new("<p>T2</p>", "https://t2.example/"));
+            let mut rt = JsRuntime::new(
+                DomHandle::new("<p>T2</p>", "https://t2.example/"),
+                test_host(),
+            );
             rt.eval_to_string("typeof globalThis.tag + '|' + __ksCore.baseUrl()")
                 .unwrap()
         });

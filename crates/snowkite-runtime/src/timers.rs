@@ -154,28 +154,6 @@ pub(crate) fn advance<E>(
     Ok(fired)
 }
 
-impl crate::isolate::JsRuntime {
-    /// Return the remaining delay in milliseconds until the earliest pending timer,
-    /// or `None` if idle (pure Rust O(1) check, never enters V8).
-    pub fn next_timer_delay_ms(&self) -> Option<u64> {
-        self.timers().borrow().next_delay_ms()
-    }
-
-    /// Deterministically advance this runtime's virtual timer clock by `delta_ms`,
-    /// firing due timers in HTML order (flushing V8 microtasks between each
-    /// macrotask) up to `max_tasks` callbacks.
-    pub fn advance_timers(
-        &mut self,
-        delta_ms: u64,
-        max_tasks: usize,
-    ) -> Result<usize, crate::error::EvalError> {
-        let timers = self.timers().clone();
-        advance(&timers, delta_ms, max_tasks, |due| {
-            self.hooks().invoke_timer(due.id, due.keep_callback)
-        })
-    }
-}
-
 /// RAII guard restoring `TimerQueue::active_nesting` even when a callback throws.
 struct NestingGuard {
     timers: TimerQueueHandle,
@@ -294,8 +272,10 @@ mod tests {
 
     #[test]
     fn dom_shim_timers_respect_delay_order_clear_intervals_and_microtasks() {
-        let dom = crate::DomHandle::new("<html><body></body></html>", "https://timers.test/");
-        let mut rt = crate::JsRuntime::with_dom_shim(dom).unwrap();
+        let dom = snowkite_v8::DomHandle::new("<html><body></body></html>", "https://timers.test/");
+        let opts = snowkite_v8::DomShimOptions::for_url(dom.base_url());
+        let host = crate::host::PageHost::new_handle();
+        let mut rt = snowkite_v8::JsRuntime::with_dom_shim(dom, &opts, host.clone()).unwrap();
 
         rt.eval_to_string(
             r#"
@@ -320,10 +300,14 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(rt.next_timer_delay_ms(), Some(0));
-        let fired = rt.advance_timers(50, 100).unwrap();
+        assert_eq!(host.borrow().next_timer_delay_ms(), Some(0));
+        let timers = host.borrow().timers();
+        let fired = advance(&timers, 50, 100, |due| {
+            rt.hooks().invoke_timer(due.id, due.keep_callback)
+        })
+        .unwrap();
         assert_eq!(fired, 5);
-        assert_eq!(rt.next_timer_delay_ms(), None);
+        assert_eq!(host.borrow().next_timer_delay_ms(), None);
         assert_eq!(
             rt.eval_to_string("events.join('|')").unwrap(),
             "t1|micro-after-t1|t2|iv-1|iv-2|late"

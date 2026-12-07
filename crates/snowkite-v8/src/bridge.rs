@@ -2,9 +2,7 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
-use crate::console::ConsoleQueueHandle;
-use crate::fetch::FetchQueueHandle;
-use crate::timers::TimerQueueHandle;
+use crate::host_callbacks::HostCallbacksHandle;
 use crate::value::JsValue;
 
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
@@ -130,19 +128,23 @@ fn dom_from_scope(scope: &v8::PinScope<'_, '_>) -> Rc<DomHandle> {
     )
 }
 
+fn host_from_scope(scope: &v8::PinScope<'_, '_>) -> HostCallbacksHandle {
+    Rc::clone(
+        scope
+            .get_slot::<HostCallbacksHandle>()
+            .expect("missing HostCallbacksHandle isolate slot"),
+    )
+}
+
 fn cb_schedule_timer(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    let timers = Rc::clone(
-        scope
-            .get_slot::<TimerQueueHandle>()
-            .expect("missing TimerQueueHandle isolate slot"),
-    );
+    let host = host_from_scope(scope);
     let delay = args.get(0).number_value(scope).unwrap_or(0.0);
     let repeat = args.get(1).boolean_value(scope);
-    let id = timers.borrow_mut().schedule(delay, repeat);
+    let id = host.borrow_mut().schedule_timer(delay, repeat);
     rv.set(v8::Integer::new_from_unsigned(scope, id).into());
 }
 
@@ -151,13 +153,9 @@ fn cb_clear_timer(
     args: v8::FunctionCallbackArguments,
     _rv: v8::ReturnValue,
 ) {
-    let timers = Rc::clone(
-        scope
-            .get_slot::<TimerQueueHandle>()
-            .expect("missing TimerQueueHandle isolate slot"),
-    );
+    let host = host_from_scope(scope);
     if let Some(id) = args.get(0).uint32_value(scope) {
-        timers.borrow_mut().clear(id);
+        host.borrow_mut().clear_timer(id);
     }
 }
 
@@ -166,16 +164,12 @@ fn cb_enqueue_fetch(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    let fetches = Rc::clone(
-        scope
-            .get_slot::<FetchQueueHandle>()
-            .expect("missing FetchQueueHandle isolate slot"),
-    );
+    let host = host_from_scope(scope);
     let url = arg_string(scope, &args, 0);
     let method = arg_string(scope, &args, 1);
     let headers = arg_string_pairs(scope, &args, 2);
     let body = arg_opt_bytes(scope, &args, 3);
-    let id = fetches.borrow_mut().enqueue(url, method, headers, body);
+    let id = host.borrow_mut().enqueue_fetch(url, method, headers, body);
     rv.set(v8::Integer::new_from_unsigned(scope, id).into());
 }
 
@@ -184,18 +178,14 @@ fn cb_console_call<'a>(
     args: v8::FunctionCallbackArguments<'a>,
     _rv: v8::ReturnValue,
 ) {
-    let console = Rc::clone(
-        scope
-            .get_slot::<ConsoleQueueHandle>()
-            .expect("missing ConsoleQueueHandle isolate slot"),
-    );
+    let host = host_from_scope(scope);
     let kind = arg_string(scope, &args, 0);
     let len = args.length();
     let mut values = Vec::with_capacity((len.saturating_sub(1)) as usize);
     for i in 1..len {
         values.push(JsValue::from_v8(scope, args.get(i)));
     }
-    console.borrow_mut().push(kind, values);
+    host.borrow_mut().console_call(kind, values);
 }
 
 fn arg_string_pairs(
@@ -844,7 +834,8 @@ fn cb_apply_ops(
 
 #[cfg(test)]
 mod tests {
-    use crate::{DomHandle, JsRuntime};
+    use crate::host_callbacks::test_host;
+    use crate::{DomHandle, DomShimOptions, JsRuntime};
 
     #[test]
     fn bridge_reads_and_mutates_kitesurf_dom() {
@@ -852,7 +843,7 @@ mod tests {
             "<html><head><title>Snowkite</title></head><body><div id=\"app\">Hello</div></body></html>",
             "https://example.com/",
         );
-        let mut rt = JsRuntime::new(dom);
+        let mut rt = JsRuntime::new(dom, test_host());
 
         assert_eq!(rt.eval_to_string("__ksCore.title()").unwrap(), "Snowkite");
         assert_eq!(
@@ -893,7 +884,7 @@ mod tests {
             r#"<div id="box" data-tmp="1"><p id="child">old</p></div>"#,
             "https://example.com/",
         );
-        let mut rt = JsRuntime::new(dom);
+        let mut rt = JsRuntime::new(dom, test_host());
 
         let inner = rt
             .eval_to_string(
@@ -918,7 +909,8 @@ mod tests {
             r#"<html><body><div id="host">old</div></body></html>"#,
             "https://example.com/",
         );
-        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+        let opts = DomShimOptions::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
 
         let out = rt
             .eval_to_string(
