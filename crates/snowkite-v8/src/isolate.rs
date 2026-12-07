@@ -467,11 +467,12 @@ fn new_options_object<'s>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_callbacks::test_host;
 
     #[test]
     fn eval_basic_js() {
         let dom = DomHandle::new("<html><body>hello</body></html>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom, crate::host_callbacks::test_host());
+        let mut rt = JsRuntime::new(dom, test_host());
         assert_eq!(rt.eval_to_string("1 + 2").unwrap(), "3");
     }
 
@@ -481,7 +482,7 @@ mod tests {
         {
             let mut rt_a = JsRuntime::new(
                 DomHandle::new("<p>A</p>", "https://a.example/"),
-                crate::host_callbacks::test_host(),
+                test_host(),
             );
             rt_a.eval_to_string("globalThis.shared = 42").unwrap();
             assert_eq!(rt_a.eval_to_string("globalThis.shared").unwrap(), "42");
@@ -493,7 +494,7 @@ mod tests {
         {
             let mut rt_b = JsRuntime::new(
                 DomHandle::new("<p>B</p>", "https://b.example/"),
-                crate::host_callbacks::test_host(),
+                test_host(),
             );
             assert_eq!(
                 rt_b.eval_to_string("typeof globalThis.shared").unwrap(),
@@ -509,7 +510,7 @@ mod tests {
         let t1 = std::thread::spawn(|| {
             let mut rt = JsRuntime::new(
                 DomHandle::new("<p>T1</p>", "https://t1.example/"),
-                crate::host_callbacks::test_host(),
+                test_host(),
             );
             rt.eval_to_string("globalThis.tag = 't1'; __ksCore.baseUrl() + '|' + globalThis.tag")
                 .unwrap()
@@ -517,7 +518,7 @@ mod tests {
         let t2 = std::thread::spawn(|| {
             let mut rt = JsRuntime::new(
                 DomHandle::new("<p>T2</p>", "https://t2.example/"),
-                crate::host_callbacks::test_host(),
+                test_host(),
             );
             rt.eval_to_string("typeof globalThis.tag + '|' + __ksCore.baseUrl()")
                 .unwrap()

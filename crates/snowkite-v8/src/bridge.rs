@@ -834,7 +834,8 @@ fn cb_apply_ops(
 
 #[cfg(test)]
 mod tests {
-    use crate::{DomHandle, JsRuntime};
+    use crate::host_callbacks::test_host;
+    use crate::{DomHandle, DomShimOptions, JsRuntime};
 
     #[test]
     fn bridge_reads_and_mutates_kitesurf_dom() {
@@ -842,7 +843,7 @@ mod tests {
             "<html><head><title>Snowkite</title></head><body><div id=\"app\">Hello</div></body></html>",
             "https://example.com/",
         );
-        let mut rt = JsRuntime::new(dom, crate::host_callbacks::test_host());
+        let mut rt = JsRuntime::new(dom, test_host());
 
         assert_eq!(rt.eval_to_string("__ksCore.title()").unwrap(), "Snowkite");
         assert_eq!(
@@ -883,7 +884,7 @@ mod tests {
             r#"<div id="box" data-tmp="1"><p id="child">old</p></div>"#,
             "https://example.com/",
         );
-        let mut rt = JsRuntime::new(dom, crate::host_callbacks::test_host());
+        let mut rt = JsRuntime::new(dom, test_host());
 
         let inner = rt
             .eval_to_string(
@@ -908,9 +909,8 @@ mod tests {
             r#"<html><body><div id="host">old</div></body></html>"#,
             "https://example.com/",
         );
-        let opts = crate::DomShimOptions::for_url(dom.base_url());
-        let mut rt =
-            JsRuntime::with_dom_shim(dom, &opts, crate::host_callbacks::test_host()).unwrap();
+        let opts = DomShimOptions::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
 
         let out = rt
             .eval_to_string(

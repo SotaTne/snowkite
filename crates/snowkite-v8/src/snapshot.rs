@@ -86,7 +86,8 @@ pub fn create_js_snapshot(bootstrap_js: &str) -> Result<Vec<u8>, EvalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DomHandle, JsRuntime};
+    use crate::host_callbacks::test_host;
+    use crate::{DomHandle, DomShimOptions, JsRuntime};
 
     #[test]
     fn startup_snapshot_boots_pure_js_and_binds_dom_bridge() {
@@ -109,11 +110,7 @@ mod tests {
                 "<html><head><title>SnapA</title></head><body></body></html>",
                 "https://snap-a.example/",
             );
-            let mut rt_a = JsRuntime::from_snapshot(
-                dom_a,
-                snapshot.clone(),
-                crate::host_callbacks::test_host(),
-            );
+            let mut rt_a = JsRuntime::from_snapshot(dom_a, snapshot.clone(), test_host());
             assert_eq!(
                 rt_a.eval_to_string("globalThis.buildMiniDoc(__ksCore).summary()")
                     .unwrap(),
@@ -125,8 +122,7 @@ mod tests {
                 "<html><head><title>SnapB</title></head><body></body></html>",
                 "https://snap-b.example/",
             );
-            let mut rt_b =
-                JsRuntime::from_snapshot(dom_b, snapshot, crate::host_callbacks::test_host());
+            let mut rt_b = JsRuntime::from_snapshot(dom_b, snapshot, test_host());
             assert_eq!(
                 rt_b.eval_to_string("globalThis.buildMiniDoc(__ksCore).summary()")
                     .unwrap(),
@@ -151,7 +147,7 @@ mod tests {
         for i in 0..3 {
             handles.push(std::thread::spawn(move || {
                 let dom = DomHandle::new("<p>default</p>", "https://default.test/");
-                let mut rt = JsRuntime::new(dom, crate::host_callbacks::test_host());
+                let mut rt = JsRuntime::new(dom, test_host());
                 assert_eq!(
                     rt.eval_to_string(&format!("{i} + 10")).unwrap(),
                     (i + 10).to_string()
@@ -167,10 +163,8 @@ mod tests {
                     ),
                     "https://dom.test/",
                 );
-                let opts = crate::DomShimOptions::for_url(dom.base_url());
-                let mut rt =
-                    JsRuntime::with_dom_shim(dom, &opts, crate::host_callbacks::test_host())
-                        .unwrap();
+                let opts = DomShimOptions::for_url(dom.base_url());
+                let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
                 assert_eq!(
                     rt.eval_to_string("document.title").unwrap(),
                     format!("D{i}")
@@ -182,8 +176,7 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 let blob = create_js_snapshot(&format!("globalThis.snapVal = {i};")).unwrap();
                 let dom = DomHandle::new("<p>custom</p>", "https://custom.test/");
-                let mut rt =
-                    JsRuntime::from_snapshot(dom, blob, crate::host_callbacks::test_host());
+                let mut rt = JsRuntime::from_snapshot(dom, blob, test_host());
                 assert_eq!(
                     rt.eval_to_string("globalThis.snapVal").unwrap(),
                     i.to_string()

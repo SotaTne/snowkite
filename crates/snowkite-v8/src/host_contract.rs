@@ -105,14 +105,15 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::{DomHandle, JsRuntime};
+    use crate::host_callbacks::test_host;
+    use crate::{DomHandle, DomShimOptions, JsRuntime};
 
     #[test]
     fn dom_shim_runtime_hooks_match_rust_contract_exactly() {
         let dom = DomHandle::new("<html><body></body></html>", "https://contract.test/");
-        let opts = crate::DomShimOptions::for_url(dom.base_url());
-        let mut rt = JsRuntime::with_dom_shim(dom, &opts, crate::host_callbacks::test_host())
-            .expect("bootstrap should succeed");
+        let opts = DomShimOptions::for_url(dom.base_url());
+        let mut rt =
+            JsRuntime::with_dom_shim(dom, &opts, test_host()).expect("bootstrap should succeed");
 
         let entries = rt.runtime_hook_entries();
         for (name, is_fn) in &entries {
