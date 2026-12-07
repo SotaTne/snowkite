@@ -25,5 +25,34 @@ pub trait HostCallbacks {
     fn console_call(&mut self, kind: String, args: Vec<JsValue>);
 }
 
-/// Shared handle stored in the V8 isolate slot when a runtime host is attached.
+/// Shared handle stored in the V8 isolate slot for host callbacks.
 pub type HostCallbacksHandle = Rc<RefCell<dyn HostCallbacks>>;
+
+#[cfg(test)]
+struct DummyHost;
+
+#[cfg(test)]
+impl HostCallbacks for DummyHost {
+    fn schedule_timer(&mut self, _delay_ms: f64, _repeat: bool) -> u32 {
+        0
+    }
+
+    fn clear_timer(&mut self, _id: u32) {}
+
+    fn enqueue_fetch(
+        &mut self,
+        _url: String,
+        _method: String,
+        _headers: Vec<(String, String)>,
+        _body: Option<Vec<u8>>,
+    ) -> u32 {
+        0
+    }
+
+    fn console_call(&mut self, _kind: String, _args: Vec<JsValue>) {}
+}
+
+#[cfg(test)]
+pub(crate) fn test_host() -> HostCallbacksHandle {
+    Rc::new(RefCell::new(DummyHost))
+}

@@ -78,6 +78,8 @@ impl PageLifecycleEvent {
 
 #[cfg(test)]
 mod tests {
+    use super::DomShimOptions;
+    use crate::host_callbacks::test_host;
     use crate::{DomHandle, JsRuntime};
 
     #[test]
@@ -86,8 +88,9 @@ mod tests {
             r#"<!doctype html><html><head><title>Snowkite DOM</title></head><body><div id="app" class="root"><p class="item">One</p></div></body></html>"#,
             "https://snowkite.example/demo",
         );
-
-        let mut rt = JsRuntime::with_dom_shim(dom).expect("with_dom_shim should succeed");
+        let opts = DomShimOptions::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host())
+            .expect("with_dom_shim should succeed");
 
         // Internal bootstrap hooks must not leak to page scripts.
         assert_eq!(
@@ -148,7 +151,8 @@ mod tests {
             "<html><body></body></html>",
             "https://app.example:8443/path/page.html?q=1#sec",
         );
-        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+        let opts = DomShimOptions::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
 
         let out = rt
             .eval_to_string(

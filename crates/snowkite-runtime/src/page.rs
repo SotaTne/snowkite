@@ -72,7 +72,7 @@ impl Page {
     fn init_with_options(url: Url, html: &str, opts: &DomShimOptions) -> RuntimeResult<Self> {
         let dom = DomHandle::new(html, url.as_str());
         let host = PageHost::new_handle();
-        let runtime = JsRuntime::with_dom_shim_and_host(dom, opts, host.clone())?;
+        let runtime = JsRuntime::with_dom_shim(dom, opts, host.clone())?;
         Ok(Self { url, runtime, host })
     }
 

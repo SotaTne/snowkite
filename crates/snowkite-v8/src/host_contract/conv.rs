@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn from_hook_return_handles_non_arrays_symbols_and_malformed_tuples_safely() {
         let dom = DomHandle::new("<html><body></body></html>", "https://conv.test/");
-        let mut rt = JsRuntime::new(dom);
+        let mut rt = JsRuntime::new(dom, crate::host_callbacks::test_host());
 
         rt.with_scope(|tc| {
             let undef = v8::undefined(tc).into();

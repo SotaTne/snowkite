@@ -82,12 +82,13 @@ pub(crate) fn extract_exception(
 
 #[cfg(test)]
 mod tests {
+    use crate::host_callbacks::test_host;
     use crate::{DomHandle, JsRuntime};
 
     #[test]
     fn eval_syntax_error_returns_err() {
         let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom);
+        let mut rt = JsRuntime::new(dom, test_host());
         let err = rt.eval_to_string("function (").unwrap_err();
         assert!(
             err.message.contains("SyntaxError"),
@@ -98,7 +99,7 @@ mod tests {
     #[test]
     fn eval_runtime_exception_recovers_cleanly() {
         let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom);
+        let mut rt = JsRuntime::new(dom, test_host());
         let err = rt
             .eval_to_string("throw new TypeError('boom')")
             .unwrap_err();
@@ -113,7 +114,7 @@ mod tests {
     #[test]
     fn eval_runtime_exception_captures_stack_trace() {
         let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom);
+        let mut rt = JsRuntime::new(dom, test_host());
         let err = rt
             .eval_to_string(
                 r#"
@@ -138,7 +139,7 @@ mod tests {
     #[test]
     fn unhandled_promise_rejection_is_recorded() {
         let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom);
+        let mut rt = JsRuntime::new(dom, test_host());
 
         rt.eval_to_string("Promise.reject(new Error('async boom')); 'ok'")
             .unwrap();
@@ -156,7 +157,7 @@ mod tests {
     #[test]
     fn handled_promise_rejection_is_not_recorded() {
         let dom = DomHandle::new("<html><body></body></html>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom);
+        let mut rt = JsRuntime::new(dom, test_host());
 
         rt.eval_to_string("Promise.reject(new Error('caught')).catch(() => {}); 'ok'")
             .unwrap();
