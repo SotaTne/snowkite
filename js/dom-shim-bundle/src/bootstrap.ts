@@ -13,6 +13,7 @@ import { installMatchMedia } from "./match-media.ts";
 import { installTimers, type InvokeTimerHook } from "./timers.ts";
 import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
 import { installWindowGlobals } from "./window-globals.ts";
+import { installXmlHttpRequest } from "./xhr.ts";
 
 const BOOTSTRAP_HOOK = "__snowkiteBootstrapDom";
 
@@ -75,13 +76,15 @@ export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
     const ctx: BootstrapContext = { global, core, opts };
     installWindowGlobals(ctx);
     installMatchMedia(ctx);
+    const fetchHooks = installFetch(ctx);
+    installXmlHttpRequest(ctx);
     return {
       drainCookieWrites: bag.drainCookieWrites,
       setCookieString: bag.setCookieString,
       ...installWebStorage(ctx),
       ...installDocumentWrite(ctx),
       ...installTimers(ctx),
-      ...installFetch(ctx),
+      ...fetchHooks,
     };
   }
 
