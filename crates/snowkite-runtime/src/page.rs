@@ -112,6 +112,13 @@ impl Page {
         self.runtime.drain_console_messages()
     }
 
+    /// Drain document lifecycle events recorded by `dom-shim` (e.g. `document.close()`).
+    pub fn drain_lifecycle_events(
+        &mut self,
+    ) -> RuntimeResult<Vec<snowkite_v8::PageLifecycleEvent>> {
+        Ok(self.runtime.drain_lifecycle_events()?)
+    }
+
     /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`
     /// mutations back into `state` and refresh the script-visible `document.cookie`.
     pub fn sync_state<S: StateProvider>(&mut self, state: &mut S) -> RuntimeResult<()> {

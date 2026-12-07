@@ -25,6 +25,22 @@ pub enum JsStorageOp {
     },
 }
 
+/// Typed document lifecycle event emitted from `dom-shim` (e.g. `document.close()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageLifecycleEvent {
+    DomContentLoaded,
+    Load,
+}
+
+impl PageLifecycleEvent {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DomContentLoaded => "DOMContentLoaded",
+            Self::Load => "load",
+        }
+    }
+}
+
 /// Options passed to Kitesurf's `buildDocument(core, opts)` and Web Storage bootstrap.
 #[derive(Debug, Clone, Default)]
 pub struct DomShimOptions {
@@ -138,6 +154,20 @@ impl JsRuntime {
     /// Drain all `console.*` messages emitted by page scripts in FIFO order.
     pub fn drain_console_messages(&self) -> Vec<crate::console::ConsoleMessage> {
         self.console().borrow_mut().drain()
+    }
+
+    /// Drain document lifecycle events recorded by `dom-shim` (e.g. `document.close()`).
+    pub fn drain_lifecycle_events(&mut self) -> Result<Vec<PageLifecycleEvent>, EvalError> {
+        let raw = self.call_hook_string_vec(RuntimeHook::DrainLifecycleEvents)?;
+        let mut events = Vec::with_capacity(raw.len());
+        for name in raw {
+            match name.as_str() {
+                "DOMContentLoaded" => events.push(PageLifecycleEvent::DomContentLoaded),
+                "load" => events.push(PageLifecycleEvent::Load),
+                _ => {}
+            }
+        }
+        Ok(events)
     }
 }
 
