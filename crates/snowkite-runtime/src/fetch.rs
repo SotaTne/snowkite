@@ -5,9 +5,7 @@
 //! [`FetchRequest`]s, performs HTTP I/O asynchronously, and settles each
 //! promise via `JsRuntime::resolve_fetch` / `JsRuntime::reject_fetch`.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 /// An outbound HTTP request queued by page scripts via `fetch()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,14 +27,12 @@ pub struct FetchResponse {
     pub body: Vec<u8>,
 }
 
-/// Pure-Rust FIFO queue of pending outbound `fetch()` requests for a single isolate.
+/// Pure-Rust FIFO queue of pending outbound `fetch()` requests for a single page.
 #[derive(Debug, Default)]
 pub(crate) struct FetchQueue {
     next_id: u32,
     pending: VecDeque<FetchRequest>,
 }
-
-pub(crate) type FetchQueueHandle = Rc<RefCell<FetchQueue>>;
 
 impl FetchQueue {
     /// Enqueue a new outbound `fetch()` request and return its non-zero ID.
@@ -70,19 +66,6 @@ impl FetchQueue {
     /// Returns `true` if at least one un-drained request is queued.
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
-    }
-}
-
-impl crate::isolate::JsRuntime {
-    /// Return `true` if page scripts have queued at least one un-drained `fetch()` request
-    /// (pure Rust O(1) check, never enters V8).
-    pub fn has_pending_fetches(&self) -> bool {
-        self.fetches().borrow().has_pending()
-    }
-
-    /// Drain all outbound `fetch()` requests queued by page scripts in FIFO order.
-    pub fn drain_fetch_requests(&self) -> Vec<FetchRequest> {
-        self.fetches().borrow_mut().drain_pending()
     }
 }
 

@@ -1,10 +1,8 @@
 //! Rust-side queue of `console.*` API calls emitted by page scripts.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 
-use crate::value::JsValue;
+use snowkite_v8::JsValue;
 
 /// Single `console.<method>(...args)` invocation captured from JS.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,8 +16,6 @@ pub(crate) struct ConsoleQueue {
     pending: VecDeque<ConsoleMessage>,
 }
 
-pub(crate) type ConsoleQueueHandle = Rc<RefCell<ConsoleQueue>>;
-
 impl ConsoleQueue {
     pub(crate) fn push(&mut self, kind: String, args: Vec<JsValue>) {
         self.pending.push_back(ConsoleMessage { kind, args });
@@ -27,13 +23,6 @@ impl ConsoleQueue {
 
     pub(crate) fn drain(&mut self) -> Vec<ConsoleMessage> {
         self.pending.drain(..).collect()
-    }
-}
-
-impl crate::isolate::JsRuntime {
-    /// Drain all `console.*` messages emitted by page scripts in FIFO order.
-    pub fn drain_console_messages(&self) -> Vec<ConsoleMessage> {
-        self.console().borrow_mut().drain()
     }
 }
 

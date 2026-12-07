@@ -1,8 +1,20 @@
 //! V8 Startup Snapshot embedding and creation (`DOM_SHIM_SNAPSHOT`, `create_js_snapshot`).
 
+use std::sync::Once;
+
 use crate::error::{extract_exception, EvalError};
-use crate::isolate::init_v8;
 use crate::snapshot_gate::acquire_creator;
+
+static V8_INIT: Once = Once::new();
+
+/// Initialize the global V8 platform once per process.
+pub fn init_v8() {
+    V8_INIT.call_once(|| {
+        let platform = v8::new_default_platform(0, false).make_shared();
+        v8::V8::initialize_platform(platform);
+        v8::V8::initialize();
+    });
+}
 
 /// Pre-baked V8 Startup Snapshot for Kitesurf's `dom-shim` bundle, generated at
 /// build time by `build.rs` (zero runtime `SnapshotCreator` overhead).

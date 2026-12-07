@@ -5,7 +5,7 @@
 
 use snowkite_state::StorageKind;
 
-use crate::dom_shim::{JsStorageOp, PageLifecycleEvent};
+use super::{JsStorageOp, PageLifecycleEvent};
 use crate::error::EvalError;
 
 /// Convert a single Rust hook argument into a `v8::Value` inside an active scope.

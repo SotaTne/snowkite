@@ -1,34 +1,19 @@
-//! V8 platform initialization, RAII isolate/context ownership, and scoped execution.
+//! RAII V8 isolate/context ownership, scoped execution, and `dom-shim` bootstrap.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Once;
 
 use kitesurf_core::DomHandle;
 
 use crate::bridge;
-use crate::console::{ConsoleQueue, ConsoleQueueHandle};
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
-use crate::fetch::{FetchQueue, FetchQueueHandle};
+use crate::host_callbacks::{noop_host_handle, HostCallbacksHandle};
 use crate::host_contract::conv::{FromHookReturn, ToHookArgs};
-use crate::host_contract::{RuntimeHook, RuntimeHooks};
-use crate::snapshot::DOM_SHIM_SNAPSHOT;
+use crate::host_contract::{DomShimOptions, RuntimeHook, BOOTSTRAP_HOOK};
+use crate::snapshot::{init_v8, DOM_SHIM_SNAPSHOT};
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
-use crate::timers::{TimerQueue, TimerQueueHandle};
 use crate::value::{JsCallArg, JsValue};
-
-static V8_INIT: Once = Once::new();
-
-/// Initialize the global V8 platform once per process.
-pub fn init_v8() {
-    V8_INIT.call_once(|| {
-        let platform = v8::new_default_platform(0, false).make_shared();
-        v8::V8::initialize_platform(platform);
-        v8::V8::initialize();
-    });
-}
 
 /// Owns a `v8::OwnedIsolate`, its `v8::Global<v8::Context>`, and optional private
 /// runtime hooks with guaranteed drop ordering: global handles MUST be declared
@@ -64,16 +49,18 @@ pub struct JsRuntime {
     v8: V8Context,
     dom: Rc<DomHandle>,
     unhandled_rejections: UnhandledRejections,
-    timers: TimerQueueHandle,
-    fetches: FetchQueueHandle,
-    console: ConsoleQueueHandle,
     next_object_id: u64,
 }
 
 impl JsRuntime {
     /// Create a fresh stateless V8 isolate and bind `dom` onto `globalThis.__ksCore`.
     pub fn new(dom: DomHandle) -> Self {
-        let mut rt = Self::create_raw(dom, v8::CreateParams::default(), SnapshotKey::Default);
+        let mut rt = Self::create_raw(
+            dom,
+            v8::CreateParams::default(),
+            SnapshotKey::Default,
+            noop_host_handle(),
+        );
         rt.install_global_core_bridge();
         rt
     }
@@ -83,45 +70,74 @@ impl JsRuntime {
     /// `globalThis.__ksCore`.
     pub fn from_snapshot(dom: DomHandle, snapshot: impl Into<Cow<'static, [u8]>>) -> Self {
         let snapshot = snapshot.into();
-        let key = SnapshotKey::from_bytes(&snapshot);
+        let key = SnapshotKey::from_bytes(&snapshot, DOM_SHIM_SNAPSHOT);
         let params = v8::CreateParams::default().snapshot_blob(v8::StartupData::from(snapshot));
-        let mut rt = Self::create_raw(dom, params, key);
+        let mut rt = Self::create_raw(dom, params, key, noop_host_handle());
         rt.install_global_core_bridge();
         rt
     }
 
-    pub(crate) fn from_dom_shim_snapshot_raw(dom: DomHandle) -> Self {
-        let params = v8::CreateParams::default()
-            .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
-        Self::create_raw(dom, params, SnapshotKey::DomShim)
+    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
+    /// Startup Snapshot and wire `document` / `window` using `dom.base_url()`.
+    pub fn with_dom_shim(dom: DomHandle) -> Result<Self, EvalError> {
+        let opts = DomShimOptions::for_url(dom.base_url());
+        Self::with_dom_shim_options(dom, &opts)
     }
 
-    pub(crate) fn create_raw(dom: DomHandle, params: v8::CreateParams, key: SnapshotKey) -> Self {
+    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
+    /// Startup Snapshot with explicit [`DomShimOptions`] and a no-op host.
+    pub fn with_dom_shim_options(dom: DomHandle, opts: &DomShimOptions) -> Result<Self, EvalError> {
+        Self::with_dom_shim_and_host(dom, opts, noop_host_handle())
+    }
+
+    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
+    /// Startup Snapshot with explicit [`DomShimOptions`] and a caller-supplied
+    /// [`HostCallbacksHandle`] (owned by `snowkite-runtime`).
+    pub fn with_dom_shim_and_host(
+        dom: DomHandle,
+        opts: &DomShimOptions,
+        host: HostCallbacksHandle,
+    ) -> Result<Self, EvalError> {
+        let params = v8::CreateParams::default()
+            .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
+        let mut rt = Self::create_raw(dom, params, SnapshotKey::DomShim, host);
+        rt.bootstrap_dom_shim(
+            BOOTSTRAP_HOOK,
+            &[
+                ("pageUrl", &opts.page_url),
+                ("initialCookieString", &opts.initial_cookie_string),
+            ],
+            &[
+                ("initialLocalStorage", &opts.initial_local_storage),
+                ("initialSessionStorage", &opts.initial_session_storage),
+            ],
+        )?;
+        Ok(rt)
+    }
+
+    fn create_raw(
+        dom: DomHandle,
+        params: v8::CreateParams,
+        key: SnapshotKey,
+        host: HostCallbacksHandle,
+    ) -> Self {
         init_v8();
         let snapshot_guard = acquire_isolate(key);
 
         let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
-        let timers = Rc::new(RefCell::new(TimerQueue::default()));
-        let fetches = Rc::new(RefCell::new(FetchQueue::default()));
-        let console = Rc::new(RefCell::new(ConsoleQueue::default()));
 
         let mut isolate = v8::Isolate::new(params);
         isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
         isolate.set_promise_reject_callback(promise_reject_callback);
         isolate.set_slot(Rc::clone(&dom));
         isolate.set_slot(unhandled_rejections.clone());
-        isolate.set_slot(Rc::clone(&timers));
-        isolate.set_slot(Rc::clone(&fetches));
-        isolate.set_slot(Rc::clone(&console));
+        isolate.set_slot(host);
 
         Self {
             v8: V8Context::new(isolate, snapshot_guard),
             dom,
             unhandled_rejections,
-            timers,
-            fetches,
-            console,
             next_object_id: 1,
         }
     }
@@ -197,11 +213,6 @@ impl JsRuntime {
         Ok(())
     }
 
-    /// Access the typed private Rust -> JS runtime hooks for this isolate.
-    pub fn hooks(&mut self) -> RuntimeHooks<'_> {
-        RuntimeHooks::new(self)
-    }
-
     pub(crate) fn call_hook<A: ToHookArgs, R: FromHookReturn>(
         &mut self,
         hook: RuntimeHook,
@@ -245,18 +256,6 @@ impl JsRuntime {
                 .collect())
         })
         .unwrap_or_default()
-    }
-
-    pub(crate) fn timers(&self) -> &TimerQueueHandle {
-        &self.timers
-    }
-
-    pub(crate) fn fetches(&self) -> &FetchQueueHandle {
-        &self.fetches
-    }
-
-    pub(crate) fn console(&self) -> &ConsoleQueueHandle {
-        &self.console
     }
 
     /// Borrow the underlying `kitesurf_core::DomHandle`.
@@ -534,5 +533,131 @@ mod tests {
         });
         assert_eq!(t1.join().unwrap(), "https://t1.example/|t1");
         assert_eq!(t2.join().unwrap(), "undefined|https://t2.example/");
+    }
+
+    #[test]
+    fn dom_shim_snapshot_runs_real_browser_dom_apis() {
+        let dom = DomHandle::new(
+            r#"<!doctype html><html><head><title>Snowkite DOM</title></head><body><div id="app" class="root"><p class="item">One</p></div></body></html>"#,
+            "https://snowkite.example/demo",
+        );
+
+        let mut rt = JsRuntime::with_dom_shim(dom).expect("with_dom_shim should succeed");
+
+        // Internal bootstrap hooks must not leak to page scripts.
+        assert_eq!(
+            rt.eval_to_string(
+                "typeof globalThis.__ksCore + '|' + typeof globalThis.__snowkiteBootstrapDom"
+            )
+            .unwrap(),
+            "undefined|undefined"
+        );
+
+        // Standard DOM reads, queries, mutations, events, and MutationObserver.
+        let summary = rt
+            .eval_to_string(
+                r##"
+                const app = document.querySelector("#app");
+                let observed = 0;
+                const mo = new MutationObserver((records) => {
+                    observed += records.length;
+                });
+                mo.observe(app, { childList: true, attributes: true });
+
+                const btn = document.createElement("button");
+                btn.setAttribute("id", "go");
+                btn.textContent = "Click me";
+                let clicks = 0;
+                btn.addEventListener("click", () => { clicks += 1; });
+                app.appendChild(btn);
+                btn.dispatchEvent(new Event("click"));
+
+                const records = mo.takeRecords();
+                observed += records.length;
+                mo.disconnect();
+
+                [
+                    document.title,
+                    document.querySelectorAll("#app > *").length,
+                    document.getElementById("go").textContent,
+                    clicks,
+                    observed > 0,
+                ].join("|");
+                "##,
+            )
+            .unwrap();
+
+        assert_eq!(summary, "Snowkite DOM|2|Click me|1|true");
+
+        let go_id = rt.dom().get_element_by_id("go");
+        assert!(go_id >= 0);
+        assert_eq!(
+            rt.dom().outer_html(go_id as u32),
+            r#"<button id="go">Click me</button>"#
+        );
+    }
+
+    #[test]
+    fn dom_shim_headers_case_insensitive_operations() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://headers.test/");
+        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                const h = new Headers({ "X-Alpha": "1", "x-beta": "2" });
+                h.append("x-alpha", "3");
+                h.set("X-Beta", "20");
+                const hadBeta = h.has("X-BETA");
+                h.delete("x-beta");
+                const entries = Array.from(h.entries()).map(([k, v]) => k + "=" + v).join(";");
+                [h.get("x-alpha"), hadBeta, h.has("x-beta"), entries].join("|");
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(out, "1, 3|true|false|x-alpha=1, 3");
+    }
+
+    #[test]
+    fn dom_shim_window_globals_expose_self_location_navigator_and_base64() {
+        let dom = DomHandle::new(
+            "<html><body></body></html>",
+            "https://app.example:8443/path/page.html?q=1#sec",
+        );
+        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                let btoaErr = "";
+                try { btoa("あ"); } catch (e) { btoaErr = e.name; }
+                let atobErr = "";
+                try { atob("!!!"); } catch (e) { atobErr = e.name; }
+                console.log("smoke");
+                [
+                    self === globalThis,
+                    top === globalThis,
+                    parent === globalThis,
+                    location.origin,
+                    location.pathname,
+                    location.search,
+                    location.hash,
+                    document.location === location,
+                    navigator.webdriver,
+                    navigator.userAgent.includes("Mozilla"),
+                    btoa("Snowkite!"),
+                    atob("U25vd2tpdGUh"),
+                    btoaErr,
+                    atobErr,
+                ].join("|");
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(
+            out,
+            "true|true|true|https://app.example:8443|/path/page.html|?q=1|#sec|true|true|true|U25vd2tpdGUh|Snowkite!|InvalidCharacterError|InvalidCharacterError"
+        );
     }
 }

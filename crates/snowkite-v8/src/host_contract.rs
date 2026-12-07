@@ -8,35 +8,75 @@
 
 pub(crate) mod conv;
 
-use crate::dom_shim::{JsStorageOp, PageLifecycleEvent};
+use snowkite_state::StorageKind;
+
 use crate::error::EvalError;
-use crate::fetch::FetchResponse;
 use crate::isolate::JsRuntime;
 
 /// One-shot global function registered in the V8 Startup Snapshot and invoked
 /// once per isolate to wire `dom-shim` + Web API extensions.
 pub(crate) const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
 
+/// Options passed to Kitesurf's `buildDocument(core, opts)` and Web Storage bootstrap.
+#[derive(Debug, Clone, Default)]
+pub struct DomShimOptions {
+    pub page_url: String,
+    pub initial_cookie_string: String,
+    pub initial_local_storage: Vec<(String, String)>,
+    pub initial_session_storage: Vec<(String, String)>,
+}
+
+impl DomShimOptions {
+    pub fn for_url(page_url: impl Into<String>) -> Self {
+        Self {
+            page_url: page_url.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A single mutation recorded from JS `localStorage` / `sessionStorage`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsStorageOp {
+    Set {
+        kind: StorageKind,
+        key: String,
+        value: String,
+    },
+    Remove {
+        kind: StorageKind,
+        key: String,
+    },
+    Clear {
+        kind: StorageKind,
+    },
+}
+
+/// Typed document lifecycle event emitted from `dom-shim` (e.g. `document.close()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageLifecycleEvent {
+    DomContentLoaded,
+    Load,
+}
+
+impl PageLifecycleEvent {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DomContentLoaded => "DOMContentLoaded",
+            Self::Load => "load",
+        }
+    }
+}
+
 /// Typed view over the private Rust -> JS runtime hooks retained by a [`JsRuntime`].
 pub struct RuntimeHooks<'a> {
     runtime: &'a mut JsRuntime,
 }
 
-impl<'a> RuntimeHooks<'a> {
-    pub(crate) fn new(runtime: &'a mut JsRuntime) -> Self {
-        Self { runtime }
-    }
-
-    /// Resolve a pending `fetch()` promise with `response` and flush V8 microtasks.
-    pub fn resolve_fetch(&mut self, id: u32, response: FetchResponse) -> Result<(), EvalError> {
-        self.resolve_fetch_raw(
-            id,
-            response.status,
-            &response.status_text,
-            &response.url,
-            &response.headers,
-            response.body,
-        )
+impl JsRuntime {
+    /// Access the typed private Rust -> JS runtime hooks for this isolate.
+    pub fn hooks(&mut self) -> RuntimeHooks<'_> {
+        RuntimeHooks { runtime: self }
     }
 }
 
@@ -100,10 +140,10 @@ define_runtime_hooks! {
         as DrainLifecycleEvents("drainLifecycleEvents");
 
     /// Invoke a scheduled timer callback by ID and flush V8 microtasks.
-    pub(crate) fn invoke_timer(id: u32, keep_callback: bool) as InvokeTimer("invokeTimer");
+    pub fn invoke_timer(id: u32, keep_callback: bool) as InvokeTimer("invokeTimer");
 
-    /// Resolve a pending `fetch()` promise with raw response fields.
-    pub(crate) fn resolve_fetch_raw(
+    /// Resolve a pending `fetch()` promise with response fields and flush V8 microtasks.
+    pub fn resolve_fetch(
         id: u32,
         status: u16,
         status_text: &str,

@@ -154,28 +154,6 @@ pub(crate) fn advance<E>(
     Ok(fired)
 }
 
-impl crate::isolate::JsRuntime {
-    /// Return the remaining delay in milliseconds until the earliest pending timer,
-    /// or `None` if idle (pure Rust O(1) check, never enters V8).
-    pub fn next_timer_delay_ms(&self) -> Option<u64> {
-        self.timers().borrow().next_delay_ms()
-    }
-
-    /// Deterministically advance this runtime's virtual timer clock by `delta_ms`,
-    /// firing due timers in HTML order (flushing V8 microtasks between each
-    /// macrotask) up to `max_tasks` callbacks.
-    pub fn advance_timers(
-        &mut self,
-        delta_ms: u64,
-        max_tasks: usize,
-    ) -> Result<usize, crate::error::EvalError> {
-        let timers = self.timers().clone();
-        advance(&timers, delta_ms, max_tasks, |due| {
-            self.hooks().invoke_timer(due.id, due.keep_callback)
-        })
-    }
-}
-
 /// RAII guard restoring `TimerQueue::active_nesting` even when a callback throws.
 struct NestingGuard {
     timers: TimerQueueHandle,
