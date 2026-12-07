@@ -24,6 +24,8 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "idAttribute", cb_id_attribute);
     bind_fn(scope, core_obj, "parentId", cb_parent_id);
     bind_fn(scope, core_obj, "childIds", cb_child_ids);
+    bind_fn(scope, core_obj, "childCount", cb_child_count);
+    bind_fn(scope, core_obj, "childIdAt", cb_child_id_at);
     bind_fn(scope, core_obj, "descendantsOf", cb_descendants_of);
     bind_fn(
         scope,
@@ -418,6 +420,27 @@ fn cb_parent_id(
     let dom = dom_from_scope(scope);
     let node_id = arg_u32(scope, &args, 0);
     rv.set_int32(dom.parent_id(node_id));
+}
+
+fn cb_child_count(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    rv.set_uint32(dom.child_count(node_id));
+}
+
+fn cb_child_id_at(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    let index = arg_u32(scope, &args, 1);
+    rv.set_int32(dom.child_id_at(node_id, index));
 }
 
 fn cb_child_ids(
