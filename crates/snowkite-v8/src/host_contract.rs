@@ -1,4 +1,4 @@
-//! Single source of truth for the private JS <-> Rust bootstrap & hook contract.
+//! Single source of truth for the private Rust -> JS runtime hook contract.
 //!
 //! Declaring every hook once in [`define_runtime_hooks!`] generates both:
 //! - [`RuntimeHook`]: the exhaustive hook enum verified 1-to-1 against JS
@@ -13,20 +13,12 @@ use crate::error::EvalError;
 use crate::fetch::FetchResponse;
 use crate::isolate::JsRuntime;
 
-/// One-shot global function registered in the V8 Startup Snapshot and invoked
-/// once per isolate to wire `dom-shim` + Web API extensions.
-pub(crate) const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
-
 /// Typed view over the private Rust -> JS runtime hooks retained by a [`JsRuntime`].
 pub struct RuntimeHooks<'a> {
     runtime: &'a mut JsRuntime,
 }
 
-impl<'a> RuntimeHooks<'a> {
-    pub(crate) fn new(runtime: &'a mut JsRuntime) -> Self {
-        Self { runtime }
-    }
-
+impl RuntimeHooks<'_> {
     /// Resolve a pending `fetch()` promise with `response` and flush V8 microtasks.
     pub fn resolve_fetch(&mut self, id: u32, response: FetchResponse) -> Result<(), EvalError> {
         self.resolve_fetch_raw(
@@ -37,6 +29,13 @@ impl<'a> RuntimeHooks<'a> {
             &response.headers,
             response.body,
         )
+    }
+}
+
+impl JsRuntime {
+    /// Access the typed private Rust -> JS runtime hooks for this isolate.
+    pub fn hooks(&mut self) -> RuntimeHooks<'_> {
+        RuntimeHooks { runtime: self }
     }
 }
 

@@ -1,34 +1,23 @@
-//! V8 platform initialization, RAII isolate/context ownership, and scoped execution.
+//! RAII V8 isolate/context ownership, scoped execution, and `dom-shim` bootstrap.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Once;
 
 use kitesurf_core::DomHandle;
 
 use crate::bridge;
 use crate::console::{ConsoleQueue, ConsoleQueueHandle};
+use crate::dom_shim::{DomShimOptions, BOOTSTRAP_HOOK};
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::fetch::{FetchQueue, FetchQueueHandle};
 use crate::host_contract::conv::{FromHookReturn, ToHookArgs};
-use crate::host_contract::{RuntimeHook, RuntimeHooks};
-use crate::snapshot::DOM_SHIM_SNAPSHOT;
+use crate::host_contract::RuntimeHook;
+use crate::snapshot::{init_v8, DOM_SHIM_SNAPSHOT};
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
 use crate::timers::{TimerQueue, TimerQueueHandle};
 use crate::value::{JsCallArg, JsValue};
-
-static V8_INIT: Once = Once::new();
-
-/// Initialize the global V8 platform once per process.
-pub fn init_v8() {
-    V8_INIT.call_once(|| {
-        let platform = v8::new_default_platform(0, false).make_shared();
-        v8::V8::initialize_platform(platform);
-        v8::V8::initialize();
-    });
-}
 
 /// Owns a `v8::OwnedIsolate`, its `v8::Global<v8::Context>`, and optional private
 /// runtime hooks with guaranteed drop ordering: global handles MUST be declared
@@ -83,20 +72,33 @@ impl JsRuntime {
     /// `globalThis.__ksCore`.
     pub fn from_snapshot(dom: DomHandle, snapshot: impl Into<Cow<'static, [u8]>>) -> Self {
         let snapshot = snapshot.into();
-        let key = SnapshotKey::from_bytes(&snapshot);
+        let key = SnapshotKey::from_bytes(&snapshot, DOM_SHIM_SNAPSHOT);
         let params = v8::CreateParams::default().snapshot_blob(v8::StartupData::from(snapshot));
         let mut rt = Self::create_raw(dom, params, key);
         rt.install_global_core_bridge();
         rt
     }
 
-    pub(crate) fn from_dom_shim_snapshot_raw(dom: DomHandle) -> Self {
-        let params = v8::CreateParams::default()
-            .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
-        Self::create_raw(dom, params, SnapshotKey::DomShim)
+    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
+    /// Startup Snapshot and wire `document` / `window` using `dom.base_url()`.
+    pub fn with_dom_shim(dom: DomHandle) -> Result<Self, EvalError> {
+        let opts = DomShimOptions::for_url(dom.base_url());
+        Self::with_dom_shim_options(dom, &opts)
     }
 
-    pub(crate) fn create_raw(dom: DomHandle, params: v8::CreateParams, key: SnapshotKey) -> Self {
+    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
+    /// Startup Snapshot with explicit [`DomShimOptions`].
+    pub fn with_dom_shim_options(dom: DomHandle, opts: &DomShimOptions) -> Result<Self, EvalError> {
+        let params = v8::CreateParams::default()
+            .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
+        let mut rt = Self::create_raw(dom, params, SnapshotKey::DomShim);
+        let strings = opts.string_entries();
+        let pairs = opts.pair_entries();
+        rt.bootstrap_dom_shim(BOOTSTRAP_HOOK, &strings, &pairs)?;
+        Ok(rt)
+    }
+
+    fn create_raw(dom: DomHandle, params: v8::CreateParams, key: SnapshotKey) -> Self {
         init_v8();
         let snapshot_guard = acquire_isolate(key);
 
@@ -195,11 +197,6 @@ impl JsRuntime {
         })?;
         self.v8.hooks = Some(hooks);
         Ok(())
-    }
-
-    /// Access the typed private Rust -> JS runtime hooks for this isolate.
-    pub fn hooks(&mut self) -> RuntimeHooks<'_> {
-        RuntimeHooks::new(self)
     }
 
     pub(crate) fn call_hook<A: ToHookArgs, R: FromHookReturn>(

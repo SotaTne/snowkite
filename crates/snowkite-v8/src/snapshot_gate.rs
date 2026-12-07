@@ -14,24 +14,21 @@ use std::hash::Hasher;
 use std::marker::PhantomData;
 use std::sync::{Condvar, Mutex, MutexGuard};
 
-use crate::snapshot::DOM_SHIM_SNAPSHOT;
-
 /// Identifies which V8 Startup Snapshot an isolate was booted from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SnapshotKey {
     /// V8's built-in default snapshot (`JsRuntime::new`).
     Default,
-    /// The build-time [`DOM_SHIM_SNAPSHOT`] (`JsRuntime::with_dom_shim*`).
+    /// The build-time `DOM_SHIM_SNAPSHOT` (`JsRuntime::with_dom_shim*`).
     DomShim,
     /// An arbitrary caller-supplied snapshot blob identified by its content hash.
     Custom(u64),
 }
 
 impl SnapshotKey {
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
-        if bytes.len() == DOM_SHIM_SNAPSHOT.len()
-            && (std::ptr::eq(bytes.as_ptr(), DOM_SHIM_SNAPSHOT.as_ptr())
-                || bytes == DOM_SHIM_SNAPSHOT)
+    pub(crate) fn from_bytes(bytes: &[u8], dom_shim: &[u8]) -> Self {
+        if bytes.len() == dom_shim.len()
+            && (std::ptr::eq(bytes.as_ptr(), dom_shim.as_ptr()) || bytes == dom_shim)
         {
             Self::DomShim
         } else {
@@ -278,20 +275,27 @@ mod tests {
 
     #[test]
     fn snapshot_key_identifies_embedded_identical_and_distinct_blobs() {
+        let dom_shim = b"synthetic-dom-shim-snapshot";
         assert_eq!(
-            SnapshotKey::from_bytes(DOM_SHIM_SNAPSHOT),
+            SnapshotKey::from_bytes(dom_shim, dom_shim),
             SnapshotKey::DomShim
         );
-        let cloned = DOM_SHIM_SNAPSHOT.to_vec();
-        assert_eq!(SnapshotKey::from_bytes(&cloned), SnapshotKey::DomShim);
+        let cloned = dom_shim.to_vec();
+        assert_eq!(
+            SnapshotKey::from_bytes(&cloned, dom_shim),
+            SnapshotKey::DomShim
+        );
 
         let a = vec![1u8, 2, 3, 4];
         let b = vec![1u8, 2, 3, 5];
         assert_eq!(
-            SnapshotKey::from_bytes(&a),
-            SnapshotKey::from_bytes(&a.clone())
+            SnapshotKey::from_bytes(&a, dom_shim),
+            SnapshotKey::from_bytes(&a.clone(), dom_shim)
         );
-        assert_ne!(SnapshotKey::from_bytes(&a), SnapshotKey::from_bytes(&b));
+        assert_ne!(
+            SnapshotKey::from_bytes(&a, dom_shim),
+            SnapshotKey::from_bytes(&b, dom_shim)
+        );
     }
 
     #[test]

@@ -1,11 +1,47 @@
-//! Kitesurf `dom-shim` bootstrap wiring over a V8 Startup Snapshot runtime.
+//! `dom-shim` bootstrap specification and domain data types shared between
+//! Rust and `js/dom-shim-bundle`.
+//!
+//! This is a pure leaf module (no `impl JsRuntime`, no V8 FFI) so both
+//! `host_contract` and `isolate` can depend on it without cycles.
 
-use kitesurf_core::DomHandle;
 use snowkite_state::StorageKind;
 
-use crate::error::EvalError;
-use crate::host_contract::BOOTSTRAP_HOOK;
-use crate::isolate::JsRuntime;
+/// One-shot global function registered in the V8 Startup Snapshot and invoked
+/// once per isolate to wire `dom-shim` + Web API extensions.
+pub(crate) const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
+
+/// Initial page state passed to `bootstrapDom(core, opts)` (`BootstrapOpts` in
+/// `js/dom-shim-bundle/src/globals.ts`).
+#[derive(Debug, Clone, Default)]
+pub struct DomShimOptions {
+    pub page_url: String,
+    pub initial_cookie_string: String,
+    pub initial_local_storage: Vec<(String, String)>,
+    pub initial_session_storage: Vec<(String, String)>,
+}
+
+impl DomShimOptions {
+    pub fn for_url(page_url: impl Into<String>) -> Self {
+        Self {
+            page_url: page_url.into(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn string_entries(&self) -> [(&'static str, &str); 2] {
+        [
+            ("pageUrl", &self.page_url),
+            ("initialCookieString", &self.initial_cookie_string),
+        ]
+    }
+
+    pub(crate) fn pair_entries(&self) -> [(&'static str, &[(String, String)]); 2] {
+        [
+            ("initialLocalStorage", &self.initial_local_storage),
+            ("initialSessionStorage", &self.initial_session_storage),
+        ]
+    }
+}
 
 /// A single mutation recorded from JS `localStorage` / `sessionStorage`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,51 +73,6 @@ impl PageLifecycleEvent {
             Self::DomContentLoaded => "DOMContentLoaded",
             Self::Load => "load",
         }
-    }
-}
-
-/// Options passed to Kitesurf's `buildDocument(core, opts)` and Web Storage bootstrap.
-#[derive(Debug, Clone, Default)]
-pub struct DomShimOptions {
-    pub page_url: String,
-    pub initial_cookie_string: String,
-    pub initial_local_storage: Vec<(String, String)>,
-    pub initial_session_storage: Vec<(String, String)>,
-}
-
-impl DomShimOptions {
-    pub fn for_url(page_url: impl Into<String>) -> Self {
-        Self {
-            page_url: page_url.into(),
-            ..Self::default()
-        }
-    }
-}
-
-impl JsRuntime {
-    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
-    /// Startup Snapshot and wire `document` / `window` using `dom.base_url()`.
-    pub fn with_dom_shim(dom: DomHandle) -> Result<Self, EvalError> {
-        let opts = DomShimOptions::for_url(dom.base_url());
-        Self::with_dom_shim_options(dom, &opts)
-    }
-
-    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
-    /// Startup Snapshot with explicit [`DomShimOptions`].
-    pub fn with_dom_shim_options(dom: DomHandle, opts: &DomShimOptions) -> Result<Self, EvalError> {
-        let mut rt = Self::from_dom_shim_snapshot_raw(dom);
-        rt.bootstrap_dom_shim(
-            BOOTSTRAP_HOOK,
-            &[
-                ("pageUrl", &opts.page_url),
-                ("initialCookieString", &opts.initial_cookie_string),
-            ],
-            &[
-                ("initialLocalStorage", &opts.initial_local_storage),
-                ("initialSessionStorage", &opts.initial_session_storage),
-            ],
-        )?;
-        Ok(rt)
     }
 }
 
@@ -149,195 +140,6 @@ mod tests {
             rt.dom().outer_html(go_id as u32),
             r#"<button id="go">Click me</button>"#
         );
-    }
-
-    #[test]
-    fn dom_shim_timers_respect_delay_order_clear_intervals_and_microtasks() {
-        let dom = DomHandle::new("<html><body></body></html>", "https://timers.test/");
-        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
-
-        rt.eval_to_string(
-            r#"
-            globalThis.events = [];
-            const cancelled = setTimeout(() => events.push("cancelled"), 5);
-            clearTimeout(cancelled);
-
-            setTimeout((label) => {
-                events.push(label);
-                Promise.resolve().then(() => events.push("micro-after-t1"));
-            }, 0, "t1");
-            setTimeout(() => events.push("t2"), 0);
-            setTimeout(() => events.push("late"), 25);
-
-            let ticks = 0;
-            const iv = setInterval(() => {
-                ticks += 1;
-                events.push("iv-" + ticks);
-                if (ticks === 2) clearInterval(iv);
-            }, 10);
-            "#,
-        )
-        .unwrap();
-
-        assert_eq!(rt.next_timer_delay_ms(), Some(0));
-        let fired = rt.advance_timers(50, 100).unwrap();
-        assert_eq!(fired, 5);
-        assert_eq!(rt.next_timer_delay_ms(), None);
-        assert_eq!(
-            rt.eval_to_string("events.join('|')").unwrap(),
-            "t1|micro-after-t1|t2|iv-1|iv-2|late"
-        );
-    }
-
-    #[test]
-    fn dom_shim_fetch_queues_requests_and_settles_responses_and_errors() {
-        let dom = DomHandle::new(
-            "<html><body></body></html>",
-            "https://api.test/app/index.html",
-        );
-        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
-
-        assert!(!rt.has_pending_fetches());
-
-        rt.eval_to_string(
-            r#"
-            globalThis.results = {};
-
-            fetch("../v1/items", {
-                headers: { "X-Custom": "abc", "Accept": "application/json" },
-            }).then(async (res) => {
-                const clone = res.clone();
-                const data = await res.json();
-                const text = await clone.text();
-                let secondReadFailed = false;
-                try {
-                    await res.text();
-                } catch (e) {
-                    secondReadFailed = e instanceof TypeError;
-                }
-                results.get = [
-                    res.ok,
-                    res.status,
-                    res.statusText,
-                    res.url,
-                    res.headers.get("content-type"),
-                    res.headers.get("X-Multi"),
-                    res.bodyUsed,
-                    secondReadFailed,
-                    data.count,
-                    text.length,
-                ].join("|");
-            });
-
-            fetch("https://api.test/upload", {
-                method: "post",
-                headers: [["Content-Type", "application/octet-stream"]],
-                body: new Uint8Array([1, 2, 3, 4]),
-            }).then(async (res) => {
-                const bytes = await res.bytes();
-                results.post = res.status + "|" + Array.from(bytes).join(",");
-            });
-
-            fetch("/fail").catch((err) => {
-                results.fail = err.name + ":" + err.message;
-            });
-
-            fetch("/bad-get", { method: "GET", body: "nope" }).catch((err) => {
-                results.badGet = err.name;
-            });
-            "#,
-        )
-        .unwrap();
-
-        assert!(rt.has_pending_fetches());
-        let reqs = rt.drain_fetch_requests();
-        assert!(!rt.has_pending_fetches());
-        assert_eq!(reqs.len(), 3);
-
-        // Request 1: relative URL resolved against pageUrl
-        assert_eq!(reqs[0].url, "https://api.test/v1/items");
-        assert_eq!(reqs[0].method, "GET");
-        assert_eq!(reqs[0].body, None);
-        assert!(reqs[0].headers.contains(&("x-custom".into(), "abc".into())));
-        assert!(reqs[0]
-            .headers
-            .contains(&("accept".into(), "application/json".into())));
-
-        // Request 2: POST with binary Uint8Array body
-        assert_eq!(reqs[1].url, "https://api.test/upload");
-        assert_eq!(reqs[1].method, "POST");
-        assert_eq!(reqs[1].body.as_deref(), Some(&[1u8, 2, 3, 4][..]));
-
-        // Request 3: relative root path
-        assert_eq!(reqs[2].url, "https://api.test/fail");
-
-        // Settle all three requests from Rust.
-        rt.hooks()
-            .resolve_fetch(
-                reqs[0].id,
-                crate::FetchResponse {
-                    status: 200,
-                    status_text: "OK".into(),
-                    url: "https://api.test/v1/items".into(),
-                    headers: vec![
-                        ("Content-Type".into(), "application/json".into()),
-                        ("X-Multi".into(), "one".into()),
-                        ("X-Multi".into(), "two".into()),
-                    ],
-                    body: br#"{"count":42}"#.to_vec(),
-                },
-            )
-            .unwrap();
-
-        rt.hooks()
-            .resolve_fetch(
-                reqs[1].id,
-                crate::FetchResponse {
-                    status: 201,
-                    status_text: "Created".into(),
-                    url: "https://api.test/upload".into(),
-                    headers: vec![],
-                    body: vec![9, 8, 7],
-                },
-            )
-            .unwrap();
-
-        rt.hooks()
-            .reject_fetch(reqs[2].id, "network unreachable")
-            .unwrap();
-
-        assert_eq!(
-            rt.eval_to_string("results.get").unwrap(),
-            "true|200|OK|https://api.test/v1/items|application/json|one, two|true|true|42|12"
-        );
-        assert_eq!(rt.eval_to_string("results.post").unwrap(), "201|9,8,7");
-        assert_eq!(
-            rt.eval_to_string("results.fail").unwrap(),
-            "TypeError:network unreachable"
-        );
-        assert_eq!(rt.eval_to_string("results.badGet").unwrap(), "TypeError");
-    }
-
-    #[test]
-    fn dom_shim_headers_case_insensitive_operations() {
-        let dom = DomHandle::new("<html><body></body></html>", "https://headers.test/");
-        let mut rt = JsRuntime::with_dom_shim(dom).unwrap();
-
-        let out = rt
-            .eval_to_string(
-                r#"
-                const h = new Headers({ "X-Alpha": "1", "x-beta": "2" });
-                h.append("x-alpha", "3");
-                h.set("X-Beta", "20");
-                const hadBeta = h.has("X-BETA");
-                h.delete("x-beta");
-                const entries = Array.from(h.entries()).map(([k, v]) => k + "=" + v).join(";");
-                [h.get("x-alpha"), hadBeta, h.has("x-beta"), entries].join("|");
-                "#,
-            )
-            .unwrap();
-
-        assert_eq!(out, "1, 3|true|false|x-alpha=1, 3");
     }
 
     #[test]
