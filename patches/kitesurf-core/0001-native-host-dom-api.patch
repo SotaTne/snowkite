@@ -27,7 +27,7 @@ new file mode 100644
 index 0000000..a225c18
 --- /dev/null
 +++ b/src/native_api.rs
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,215 @@
 +// Pure-Rust native-host DOM APIs for `DomHandle` that avoid `wasm_bindgen::JsValue` / `JsError`
 +// (which panic when constructed on non-wasm32 targets).
 +
@@ -37,8 +37,13 @@ index 0000000..a225c18
 +use ::style::dom_apis::{
 +    element_closest, element_matches, query_selector, MayUseInvalidation, QueryAll,
 +};
++use ::style::media_queries::MediaList;
++use ::style::parser::ParserContext;
++use ::style::stylesheets::{CustomMediaEvaluator, Origin, UrlExtraData};
 +use blitz_dom::BlitzNode;
++use cssparser::Parser;
 +use smallvec::SmallVec;
++use style_traits::ParsingMode;
 +
 +use crate::dom::cdp::{describe_node, describe_node_identity};
 +use crate::dom::tree::NodeRead;
@@ -210,5 +215,31 @@ index 0000000..a225c18
 +            Ok(Some(matched)) => Ok(self.external_node_id_i32(matched.0.id())),
 +            _ => Ok(-1),
 +        }
++    }
++
++    pub fn match_media(&self, query: &str) -> bool {
++        let doc = match self.doc.try_borrow() {
++            Ok(d) => d,
++            Err(_) => return false,
++        };
++        let url_data = url::Url::parse(&self.base_url)
++            .or_else(|_| url::Url::parse("about:blank"))
++            .map(UrlExtraData::from)
++            .expect("valid fallback URL");
++        let mut context = ParserContext::new(
++            Origin::Author,
++            &url_data,
++            None,
++            ParsingMode::DEFAULT,
++            QuirksMode::NoQuirks,
++            Default::default(),
++            None,
++            None,
++            Default::default(),
++        );
++        let mut parser = Parser::new(query);
++        let media_list = MediaList::parse(&mut context, &mut parser);
++        let mut custom = CustomMediaEvaluator::none();
++        media_list.evaluate(doc.stylist.device(), QuirksMode::NoQuirks, &mut custom)
 +    }
 +}

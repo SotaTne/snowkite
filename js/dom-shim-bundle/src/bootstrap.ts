@@ -9,6 +9,7 @@ import {
   type BootstrapOpts,
   type HostCore,
 } from "./globals.ts";
+import { installMatchMedia } from "./match-media.ts";
 import { installTimers, type InvokeTimerHook } from "./timers.ts";
 import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
 import { installWindowGlobals } from "./window-globals.ts";
@@ -73,6 +74,7 @@ export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
     // 2. Compose Snowkite Web API extensions via the unified `BootstrapContext`.
     const ctx: BootstrapContext = { global, core, opts };
     installWindowGlobals(ctx);
+    installMatchMedia(ctx);
     return {
       drainCookieWrites: bag.drainCookieWrites,
       setCookieString: bag.setCookieString,

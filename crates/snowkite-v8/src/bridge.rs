@@ -87,6 +87,7 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     // Layout, resource, timer, & fetch hooks
     bind_fn(scope, core_obj, "layoutMode", cb_layout_mode);
     bind_fn(scope, core_obj, "viewportSize", cb_viewport_size);
+    bind_fn(scope, core_obj, "matchMedia", cb_match_media);
     bind_fn(
         scope,
         core_obj,
@@ -839,6 +840,16 @@ fn cb_viewport_size(
     let dom = dom_from_scope(scope);
     let size = dom.viewport_size();
     set_u32_array(scope, &mut rv, &size);
+}
+
+fn cb_match_media(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let query = arg_string(scope, &args, 0);
+    rv.set_bool(dom.match_media(&query));
 }
 
 fn cb_pump_resource_messages(

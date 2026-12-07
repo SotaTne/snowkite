@@ -260,4 +260,46 @@ mod tests {
             r#"<!DOCTYPE html>|<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">|<div xmlns="http://www.w3.org/1999/xhtml" id="x">a &amp; b</div>|1 &lt; 2 &amp; 3 &gt; 0|<!--hello-->|TypeError"#
         );
     }
+
+    #[test]
+    fn dom_shim_match_media_evaluates_queries_via_stylo() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://media.example/");
+        let opts = DomShimOptions::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                const mql = window.matchMedia("(min-width: 100px)");
+                const events = [];
+                const onChange = () => events.push("modern");
+                const onLegacy = () => events.push("legacy");
+                mql.addEventListener("change", onChange);
+                mql.addListener(onLegacy);
+                mql.dispatchEvent({ type: "change" });
+                mql.removeListener(onLegacy);
+                mql.dispatchEvent({ type: "change" });
+
+                [
+                    matchMedia === window.matchMedia,
+                    mql.media,
+                    mql.matches,
+                    matchMedia("screen").matches,
+                    matchMedia("print").matches,
+                    matchMedia("(min-width: 99999px)").matches,
+                    matchMedia("(width >= 100px)").matches,
+                    matchMedia("not print").matches,
+                    matchMedia("print, (min-width: 100px)").matches,
+                    matchMedia("not a valid (( query").matches,
+                    events.join(","),
+                ].join("|");
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(
+            out,
+            "true|(min-width: 100px)|true|true|false|false|true|true|true|false|modern,legacy,modern"
+        );
+    }
 }

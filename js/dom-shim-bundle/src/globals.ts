@@ -18,6 +18,7 @@ export interface HostCore {
     body: string | Uint8Array | null,
   ) => number;
   consoleCall?: (kind: string, ...args: unknown[]) => void;
+  matchMedia?: (query: string) => boolean;
   [key: string]: unknown;
 }
 
