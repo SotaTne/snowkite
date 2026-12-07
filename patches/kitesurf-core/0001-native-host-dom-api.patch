@@ -37,7 +37,7 @@ index 0000000..a225c18
 +use ::style::dom_apis::{
 +    element_closest, element_matches, query_selector, MayUseInvalidation, QueryAll,
 +};
-+use blitz_dom::Node;
++use blitz_dom::BlitzNode;
 +use smallvec::SmallVec;
 +
 +use crate::dom::cdp::{describe_node, describe_node_identity};
@@ -145,10 +145,10 @@ index 0000000..a225c18
 +            return Ok(Vec::new());
 +        };
 +
-+        let mut results: SmallVec<[&Node; 128]> = SmallVec::new();
++        let mut results: SmallVec<[BlitzNode<'_>; 128]> = SmallVec::new();
 +        let matched = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-+            query_selector::<&Node, QueryAll>(
-+                root,
++            query_selector::<BlitzNode<'_>, QueryAll>(
++                BlitzNode(root),
 +                &selector_list,
 +                &mut results,
 +                MayUseInvalidation::Yes,
@@ -159,7 +159,7 @@ index 0000000..a225c18
 +        }
 +        Ok(results
 +            .into_iter()
-+            .map(|n| self.external_node_id_i32(n.id()))
++            .map(|n| self.external_node_id_i32(n.0.id()))
 +            .collect())
 +    }
 +
@@ -181,7 +181,7 @@ index 0000000..a225c18
 +
 +        let quirks = QuirksMode::NoQuirks;
 +        let m = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-+            element_matches::<&Node>(&node, &selector_list, quirks)
++            element_matches::<BlitzNode<'_>>(&BlitzNode(node), &selector_list, quirks)
 +        }));
 +        Ok(m.unwrap_or(false))
 +    }
@@ -204,10 +204,10 @@ index 0000000..a225c18
 +
 +        let quirks = QuirksMode::NoQuirks;
 +        let r = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-+            element_closest::<&Node>(node, &selector_list, quirks)
++            element_closest::<BlitzNode<'_>>(BlitzNode(node), &selector_list, quirks)
 +        }));
 +        match r {
-+            Ok(Some(matched)) => Ok(self.external_node_id_i32(matched.id())),
++            Ok(Some(matched)) => Ok(self.external_node_id_i32(matched.0.id())),
 +            _ => Ok(-1),
 +        }
 +    }

@@ -17,9 +17,9 @@ mod_module_files = "warn"
 
 # Mirrors cloudflare/kitesurf workspace dependencies (adjusted for native builds).
 [workspace.dependencies]
-anyrender = { version = "0.14", default-features = false }
-anyrender_vello_cpu = { version = "0.18", default-features = false }
-vello_cpu = { version = "0.3", default-features = false, features = [
+anyrender = { version = "0.15", default-features = false }
+anyrender_vello_cpu = { version = "0.19", default-features = false, features = ["filters"] }
+vello_cpu = { version = "0.4", default-features = false, features = [
     "std",
     "text",
     "u8_pipeline",
@@ -27,7 +27,7 @@ vello_cpu = { version = "0.3", default-features = false, features = [
 ] }
 peniko = { version = "0.6", default-features = false }
 kurbo = { version = "0.13", default-features = false }
-skrifa = "0.44"
+skrifa = "0.49"
 krilla = { version = "0.8", default-features = false, features = ["raster-images", "simple-text"] }
 image = { version = "=0.25.6", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jpeg-encoder = { version = "=0.7.0", default-features = false }
@@ -55,27 +55,26 @@ boa_engine = { version = "0.22", default-features = false, features = ["annex-b"
 
 # Materialised by `cargo xtask sync` from upstream scripts/patches/*.
 [patch.crates-io]
-vello_cpu = { path = "vendor/crates/vello_cpu-0.3.0" }
-vello_common = { path = "vendor/crates/vello_common-0.3.0" }
-parley = { path = "vendor/crates/parley-0.12.0" }
-parley_engine = { path = "vendor/crates/parley_engine-0.12.0" }
-blitz-dom = { path = "vendor/crates/blitz-dom-0.3.0-beta.4" }
-blitz-paint = { path = "vendor/crates/blitz-paint-0.3.0-beta.4" }
-blitz-html = { path = "vendor/crates/blitz-html-0.3.0-beta.4" }
-blitz-traits = { path = "vendor/crates/blitz-traits-0.3.0-beta.4" }
-anyrender = { path = "vendor/crates/anyrender-0.14.0" }
-anyrender_svg = { path = "vendor/crates/anyrender_svg-0.15.0" }
-anyrender_vello_cpu = { path = "vendor/crates/anyrender_vello_cpu-0.18.0" }
-taffy = { path = "vendor/crates/taffy-0.15.0" }
-stylo_taffy = { path = "vendor/crates/stylo_taffy-0.3.0-beta.4" }
-stylo = { path = "vendor/crates/stylo-0.22.0" }
-selectors = { path = "vendor/crates/selectors-0.41.0" }
+vello_cpu = { path = "vendor/crates/vello_cpu-0.4.0" }
+vello_common = { path = "vendor/crates/vello_common-0.4.0" }
+parley = { path = "vendor/crates/parley-0.13.0" }
+parley_engine = { path = "vendor/crates/parley_engine-0.13.0" }
+blitz-dom = { path = "vendor/crates/blitz-dom-0.3.0-beta.5" }
+blitz-paint = { path = "vendor/crates/blitz-paint-0.3.0-beta.5" }
+blitz-html = { path = "vendor/crates/blitz-html-0.3.0-beta.5" }
+blitz-traits = { path = "vendor/crates/blitz-traits-0.3.0-beta.5" }
+anyrender = { path = "vendor/crates/anyrender-0.15.1" }
+anyrender_vello_cpu = { path = "vendor/crates/anyrender_vello_cpu-0.19.0" }
+taffy = { path = "vendor/crates/taffy-0.16.0" }
+stylo_taffy = { path = "vendor/crates/stylo_taffy-0.3.0-beta.5" }
+stylo = { path = "vendor/crates/stylo-0.24.0" }
+selectors = { path = "vendor/crates/selectors-0.43.0" }
 boa_ast = { path = "vendor/crates/boa_ast-0.22.0" }
 boa_interner = { path = "vendor/crates/boa_interner-0.22.0" }
 boa_gc = { path = "vendor/crates/boa_gc-0.22.0" }
 boa_engine = { path = "vendor/crates/boa_engine-0.22.0" }
 boa_parser = { path = "vendor/crates/boa_parser-0.22.0" }
-usvg = { path = "vendor/crates/usvg-0.48.1" }
+usvg = { path = "vendor/crates/usvg-0.50.0" }
 ratatui-image = { path = "vendor/crates/ratatui-image-8.1.1" }
 jpeg-encoder = { path = "vendor/crates/jpeg-encoder-0.7.0" }
 

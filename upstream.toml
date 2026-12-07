@@ -23,7 +23,7 @@
 
 [upstream]
 repo = "https://github.com/cloudflare/kitesurf.git"
-tag = "2026.11.12"
+tag = "2026.12.3"
 cache_dir = ".xtask-cache"
 
 [vendor]
