@@ -210,6 +210,23 @@ export function installWindowGlobals(ctx: BootstrapContext): void {
     enumerable: (key) => key === "self" || key === "location" || key === "navigator",
   });
 
+  const win = global.window as Record<string, unknown> | undefined;
+  if (win && typeof win === "object" && win !== global) {
+    const eventTargetEntries: Record<string, unknown> = {};
+    for (const method of ["addEventListener", "removeEventListener", "dispatchEvent"] as const) {
+      const fn = win[method];
+      if (typeof fn === "function") {
+        eventTargetEntries[method] = fn.bind(win);
+      }
+    }
+    if (Object.keys(eventTargetEntries).length > 0) {
+      defineGlobals(global, eventTargetEntries, {
+        enumerable: false,
+        mirrorWindow: false,
+      });
+    }
+  }
+
   if (!existingDocLocation && doc && typeof doc === "object") {
     try {
       Object.defineProperty(doc, "location", {

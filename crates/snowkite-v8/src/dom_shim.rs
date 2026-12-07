@@ -187,4 +187,35 @@ mod tests {
             "true|true|true|https://app.example:8443|/path/page.html|?q=1|#sec|true|true|true|U25vd2tpdGUh|Snowkite!|InvalidCharacterError|InvalidCharacterError"
         );
     }
+
+    #[test]
+    fn dom_shim_global_event_target_shares_window_listeners() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://events.example/");
+        let opts = DomShimOptions::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                const log = [];
+                const onPing = () => log.push("global-ping");
+                globalThis.addEventListener("ping", onPing);
+                window.addEventListener("ping", () => log.push("window-ping"));
+                dispatchEvent(new Event("ping"));
+
+                removeEventListener("ping", onPing);
+                window.dispatchEvent(new Event("ping"));
+
+                addEventListener("load", () => log.push("global-load"));
+                document.open();
+                document.write("<p>hello</p>");
+                document.close();
+
+                log.join("|");
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(out, "global-ping|window-ping|window-ping|global-load");
+    }
 }
