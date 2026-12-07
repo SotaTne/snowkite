@@ -121,6 +121,37 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         Ok(json!({}))
     }
 
+    fn ensure_isolated_world(
+        &mut self,
+        idx: usize,
+        session_id: Option<&str>,
+        name: &str,
+        events: &mut Vec<CdpEvent>,
+    ) -> u64 {
+        if !name.is_empty() {
+            if let Some(&(_, existing_id)) = self.targets[idx]
+                .utility_worlds
+                .iter()
+                .find(|(n, _)| n == name)
+            {
+                return existing_id;
+            }
+        }
+        let ctx_id = self.alloc_id();
+        let target = &mut self.targets[idx];
+        if !name.is_empty() {
+            target.utility_worlds.push((name.to_owned(), ctx_id));
+        }
+        if target.runtime_events_enabled {
+            events.push(CdpEvent::new(
+                CdpEventName::ExecutionContextCreated,
+                json!({ "context": target.world_context_info(ctx_id, name) }),
+                session_id.map(str::to_owned),
+            ));
+        }
+        ctx_id
+    }
+
     fn cmd_page_add_script(
         &mut self,
         session_id: Option<&str>,
@@ -131,22 +162,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let identifier = format!("script-{}", self.alloc_id());
 
         if let Some(name) = world_name.filter(|s| !s.is_empty()) {
-            let exists = self.targets[idx]
-                .utility_worlds
-                .iter()
-                .any(|(n, _)| n == &name);
-            if !exists {
-                let ctx_id = self.alloc_id();
-                let target = &mut self.targets[idx];
-                target.utility_worlds.push((name.clone(), ctx_id));
-                if target.runtime_events_enabled {
-                    events.push(CdpEvent::new(
-                        CdpEventName::ExecutionContextCreated,
-                        json!({ "context": target.world_context_info(ctx_id, &name) }),
-                        session_id.map(str::to_owned),
-                    ));
-                }
-            }
+            self.ensure_isolated_world(idx, session_id, &name, events);
         }
 
         Ok(json!({ "identifier": identifier }))
@@ -160,18 +176,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
     ) -> Result<Value, CdpError> {
         let idx = self.resolve_target_idx(session_id)?;
         let name = world_name.unwrap_or_default();
-        let ctx_id = self.alloc_id();
-        let target = &mut self.targets[idx];
-        if !name.is_empty() {
-            target.utility_worlds.push((name.clone(), ctx_id));
-        }
-        if target.runtime_events_enabled {
-            events.push(CdpEvent::new(
-                CdpEventName::ExecutionContextCreated,
-                json!({ "context": target.world_context_info(ctx_id, &name) }),
-                session_id.map(str::to_owned),
-            ));
-        }
+        let ctx_id = self.ensure_isolated_world(idx, session_id, &name, events);
         Ok(json!({ "executionContextId": ctx_id }))
     }
 
@@ -439,5 +444,133 @@ mod tests {
             }
             _ => panic!("missing Runtime.evaluate response"),
         }
+    }
+
+    #[tokio::test]
+    async fn page_create_isolated_world_reuses_named_world_without_duplicate_events() {
+        let browser = Browser::new(MemoryStateProvider::new(), DummyTransport);
+        let mut conn = CdpConnection::new(browser, TokioClock::new());
+
+        let created = conn
+            .handle_request(CdpRequest {
+                id: 1,
+                method: "Target.createTarget".to_string(),
+                params: json!({ "url": "about:blank" }),
+                session_id: None,
+            })
+            .await;
+        let target_id = match created.last() {
+            Some(CdpOutgoing::Response(r)) => r.result.as_ref().unwrap()["targetId"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+            _ => panic!("missing createTarget response"),
+        };
+
+        let attached = conn
+            .handle_request(CdpRequest {
+                id: 2,
+                method: "Target.attachToTarget".to_string(),
+                params: json!({ "targetId": target_id }),
+                session_id: None,
+            })
+            .await;
+        let session_id = match attached.last() {
+            Some(CdpOutgoing::Response(r)) => r.result.as_ref().unwrap()["sessionId"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+            _ => panic!("missing attachToTarget response"),
+        };
+
+        let _ = conn
+            .handle_request(CdpRequest {
+                id: 3,
+                method: "Runtime.enable".to_string(),
+                params: json!({}),
+                session_id: Some(session_id.clone()),
+            })
+            .await;
+
+        // Registering a named world via addScriptToEvaluateOnNewDocument emits one context.
+        let added = conn
+            .handle_request(CdpRequest {
+                id: 4,
+                method: "Page.addScriptToEvaluateOnNewDocument".to_string(),
+                params: json!({
+                    "source": "",
+                    "worldName": "__playwright_utility_world__"
+                }),
+                session_id: Some(session_id.clone()),
+            })
+            .await;
+        let created_ctx_id = added
+            .iter()
+            .find_map(|m| match m {
+                CdpOutgoing::Event(ev) if ev.method == "Runtime.executionContextCreated" => {
+                    ev.params["context"]["id"].as_u64()
+                }
+                _ => None,
+            })
+            .expect("expected executionContextCreated for new named world");
+
+        // Subsequent createIsolatedWorld with the same worldName must reuse the id and emit no event.
+        let reused = conn
+            .handle_request(CdpRequest {
+                id: 5,
+                method: "Page.createIsolatedWorld".to_string(),
+                params: json!({
+                    "frameId": target_id,
+                    "worldName": "__playwright_utility_world__"
+                }),
+                session_id: Some(session_id.clone()),
+            })
+            .await;
+        assert!(
+            !reused.iter().any(|m| matches!(
+                m,
+                CdpOutgoing::Event(ev) if ev.method == "Runtime.executionContextCreated"
+            )),
+            "reusing a named isolated world must not emit a duplicate executionContextCreated"
+        );
+        let reused_ctx_id = match reused.last() {
+            Some(CdpOutgoing::Response(r)) => {
+                r.result.as_ref().unwrap()["executionContextId"].as_u64()
+            }
+            _ => None,
+        };
+        assert_eq!(reused_ctx_id, Some(created_ctx_id));
+
+        // Anonymous (empty worldName) isolated worlds still allocate distinct ids each time.
+        let anon1 = conn
+            .handle_request(CdpRequest {
+                id: 6,
+                method: "Page.createIsolatedWorld".to_string(),
+                params: json!({ "frameId": target_id }),
+                session_id: Some(session_id.clone()),
+            })
+            .await;
+        let anon2 = conn
+            .handle_request(CdpRequest {
+                id: 7,
+                method: "Page.createIsolatedWorld".to_string(),
+                params: json!({ "frameId": target_id }),
+                session_id: Some(session_id),
+            })
+            .await;
+        let id1 = match anon1.last() {
+            Some(CdpOutgoing::Response(r)) => {
+                r.result.as_ref().unwrap()["executionContextId"].as_u64()
+            }
+            _ => None,
+        };
+        let id2 = match anon2.last() {
+            Some(CdpOutgoing::Response(r)) => {
+                r.result.as_ref().unwrap()["executionContextId"].as_u64()
+            }
+            _ => None,
+        };
+        assert_ne!(id1, id2);
+        assert_ne!(id1, Some(created_ctx_id));
     }
 }
