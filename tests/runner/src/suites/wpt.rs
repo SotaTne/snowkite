@@ -6,14 +6,13 @@ mod server;
 mod setup;
 mod transport;
 
-use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use crate::cli::WptArgs;
 use crate::config::SuiteConfig;
 use crate::infra::output::JsonFile;
-use crate::report::{CountSummary, GroupBreakdown, GroupReport, SuiteKind, SuiteReport};
+use crate::report::{CountSummary, GroupBreakdown, SuiteKind, SuiteReport};
 use crate::selection::{self, ShardSpec};
 
 use self::harness::FileOutcome;
@@ -148,10 +147,10 @@ fn aggregate_outcomes(
 ) -> SuiteReport {
     let mut summary = CountSummary::default();
     let mut subtests = CountSummary::default();
-    let mut groups: BTreeMap<String, GroupReport> = BTreeMap::new();
+    let mut groups = GroupBreakdown::default();
 
     for (test_path, outcome) in outcomes {
-        let group = groups.entry(area_of_path(test_path)).or_default();
+        let group = groups.entry(area_of_path(test_path));
         let group_sub = group.subtests.get_or_insert_with(CountSummary::default);
 
         match outcome {
@@ -201,7 +200,7 @@ fn aggregate_outcomes(
         duration_ms,
         summary,
         subtests: Some(subtests),
-        groups: GroupBreakdown(groups),
+        groups,
     }
 }
 
@@ -242,8 +241,8 @@ mod tests {
         assert_eq!(sub.failed, 3);
         assert_eq!(sub.total(), 7);
 
-        assert_eq!(report.groups.0["dom"].summary.passed, 1);
-        assert_eq!(report.groups.0["dom"].summary.failed, 1);
-        assert_eq!(report.groups.0["xhr"].summary.timed_out, 1);
+        assert_eq!(report.groups.get("dom").unwrap().summary.passed, 1);
+        assert_eq!(report.groups.get("dom").unwrap().summary.failed, 1);
+        assert_eq!(report.groups.get("xhr").unwrap().summary.timed_out, 1);
     }
 }

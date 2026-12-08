@@ -45,11 +45,78 @@ impl ToMarkdown for ShardCoverage {
     }
 }
 
+struct ShardCoverageAccumulator {
+    expected_total: Option<usize>,
+    seen: BTreeSet<usize>,
+    all_have_shards: bool,
+}
+
+impl Default for ShardCoverageAccumulator {
+    fn default() -> Self {
+        Self {
+            expected_total: None,
+            seen: BTreeSet::new(),
+            all_have_shards: true,
+        }
+    }
+}
+
+impl ShardCoverageAccumulator {
+    fn record(&mut self, shard: Option<ShardSpec>) -> Result<(), String> {
+        match shard {
+            Some(shard) => {
+                if shard.total == 0 || shard.index == 0 || shard.index > shard.total {
+                    return Err(format!("invalid shard `{shard}` in report"));
+                }
+                match self.expected_total {
+                    Some(prev) if prev != shard.total => {
+                        return Err(format!(
+                            "inconsistent shard total: expected {prev}, found {} in shard {shard}",
+                            shard.total
+                        ));
+                    }
+                    None => self.expected_total = Some(shard.total),
+                    _ => {}
+                }
+                if !self.seen.insert(shard.index) {
+                    return Err(format!("duplicate shard {shard}"));
+                }
+            }
+            None => {
+                self.all_have_shards = false;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self, received: usize) -> ShardCoverage {
+        let (expected, missing) = match (self.all_have_shards, self.expected_total) {
+            (true, Some(total)) => {
+                let missing = (1..=total).filter(|idx| !self.seen.contains(idx)).collect();
+                (Some(total), missing)
+            }
+            _ => (None, Vec::new()),
+        };
+        ShardCoverage {
+            received,
+            expected,
+            missing,
+        }
+    }
+}
+
 /// Wall-clock and cumulative compute durations across shards.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DurationSummary {
     pub wall_ms: u64,
     pub total_ms: u64,
+}
+
+impl DurationSummary {
+    pub fn record(&mut self, duration_ms: u64) {
+        self.wall_ms = self.wall_ms.max(duration_ms);
+        self.total_ms = self.total_ms.saturating_add(duration_ms);
+    }
 }
 
 /// Execution summary for a single shard.
@@ -65,7 +132,14 @@ pub struct ShardTiming {
 /// Sorted list of shard execution timings serialized transparently as a JSON array.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ShardTimings(pub Vec<ShardTiming>);
+pub struct ShardTimings(Vec<ShardTiming>);
+
+impl ShardTimings {
+    #[cfg(test)]
+    pub fn as_slice(&self) -> &[ShardTiming] {
+        &self.0
+    }
+}
 
 impl ToMarkdown for ShardTimings {
     fn to_markdown(&self) -> String {
@@ -122,15 +196,11 @@ impl MergedSuiteReport {
         };
         let suite = first.suite;
 
-        let mut expected_total: Option<usize> = None;
-        let mut seen_shards: BTreeSet<usize> = BTreeSet::new();
-        let mut all_have_shards = true;
-
+        let mut coverage = ShardCoverageAccumulator::default();
+        let mut duration = DurationSummary::default();
         let mut summary = CountSummary::default();
         let mut subtests: Option<CountSummary> = None;
         let mut groups = GroupBreakdown::default();
-        let mut wall_ms = 0u64;
-        let mut total_ms = 0u64;
         let mut shards = Vec::with_capacity(reports.len());
 
         for report in reports {
@@ -140,44 +210,17 @@ impl MergedSuiteReport {
                     report.suite
                 ));
             }
+            coverage.record(report.shard)?;
 
-            match report.shard {
-                Some(shard) => {
-                    if shard.total == 0 || shard.index == 0 || shard.index > shard.total {
-                        return Err(format!("invalid shard `{shard}` in report"));
-                    }
-                    match expected_total {
-                        Some(prev) if prev != shard.total => {
-                            return Err(format!(
-                                "inconsistent shard total: expected {prev}, found {} in shard {shard}",
-                                shard.total
-                            ));
-                        }
-                        None => expected_total = Some(shard.total),
-                        _ => {}
-                    }
-                    if !seen_shards.insert(shard.index) {
-                        return Err(format!("duplicate shard {shard}"));
-                    }
-                }
-                None => {
-                    all_have_shards = false;
-                }
-            }
-
-            summary.add_assign(&report.summary);
+            summary += &report.summary;
             if let Some(sub) = &report.subtests {
-                subtests
-                    .get_or_insert_with(CountSummary::default)
-                    .add_assign(sub);
+                *subtests.get_or_insert_with(CountSummary::default) += sub;
             }
-
-            for (name, group) in &report.groups.0 {
+            for (name, group) in report.groups.iter() {
                 groups.merge_entry(name, group);
             }
 
-            wall_ms = wall_ms.max(report.duration_ms);
-            total_ms = total_ms.saturating_add(report.duration_ms);
+            duration.record(report.duration_ms);
             shards.push(ShardTiming {
                 shard: report.shard,
                 jobs: report.jobs,
@@ -188,24 +231,10 @@ impl MergedSuiteReport {
 
         shards.sort_by_key(|entry| entry.shard.map(|s| s.index).unwrap_or(0));
 
-        let (expected, missing) = match (all_have_shards, expected_total) {
-            (true, Some(total)) => {
-                let missing = (1..=total)
-                    .filter(|idx| !seen_shards.contains(idx))
-                    .collect();
-                (Some(total), missing)
-            }
-            _ => (None, Vec::new()),
-        };
-
         Ok(Self {
             suite,
-            coverage: ShardCoverage {
-                received: reports.len(),
-                expected,
-                missing,
-            },
-            duration: DurationSummary { wall_ms, total_ms },
+            coverage: coverage.finish(reports.len()),
+            duration,
             summary,
             subtests,
             groups,
@@ -222,28 +251,15 @@ impl ToMarkdown for MergedSuiteReport {
             format_duration(self.duration.wall_ms),
             format_duration(self.duration.total_ms),
         );
-        let overall = OverallTable {
-            primary_label: self.suite.primary_label(),
-            summary: &self.summary,
-            subtests: self.subtests.as_ref(),
-        }
-        .to_markdown();
-        let groups_section = if self.groups.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "### {}\n\n{}",
-                self.suite.group_heading(),
-                self.groups.to_markdown()
-            )
-        };
+        let overall =
+            OverallTable::new(self.suite, &self.summary, self.subtests.as_ref()).to_markdown();
 
         output::join_sections([
             format!("## {} Summary", self.suite.title()),
             self.coverage.to_markdown(),
             meta,
             overall,
-            groups_section,
+            self.groups.section_markdown(self.suite.group_heading()),
             self.shards.to_markdown(),
         ])
     }
@@ -251,8 +267,6 @@ impl ToMarkdown for MergedSuiteReport {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use crate::report::GroupReport;
 
     use super::*;
@@ -276,21 +290,15 @@ mod tests {
         xhr_pass: usize,
         xhr_fail: usize,
     ) -> SuiteReport {
-        let mut groups = BTreeMap::new();
-        groups.insert(
-            "dom".to_string(),
-            GroupReport {
-                summary: count(dom_pass, dom_fail, 0, 0),
-                subtests: Some(count(dom_pass * 2, dom_fail * 2, 0, 0)),
-            },
-        );
-        groups.insert(
-            "xhr".to_string(),
-            GroupReport {
-                summary: count(xhr_pass, xhr_fail, 1, 0),
-                subtests: Some(count(xhr_pass * 3, xhr_fail * 2, 0, 0)),
-            },
-        );
+        let mut groups = GroupBreakdown::default();
+        *groups.entry("dom".to_string()) = GroupReport {
+            summary: count(dom_pass, dom_fail, 0, 0),
+            subtests: Some(count(dom_pass * 2, dom_fail * 2, 0, 0)),
+        };
+        *groups.entry("xhr".to_string()) = GroupReport {
+            summary: count(xhr_pass, xhr_fail, 1, 0),
+            subtests: Some(count(xhr_pass * 3, xhr_fail * 2, 0, 0)),
+        };
         SuiteReport {
             suite: SuiteKind::Wpt,
             shard: Some(ShardSpec { index, total }),
@@ -303,7 +311,7 @@ mod tests {
                 0,
                 0,
             )),
-            groups: GroupBreakdown(groups),
+            groups,
         }
     }
 
@@ -321,12 +329,12 @@ mod tests {
         assert_eq!(merged.duration.total_ms, 30_700);
         assert_eq!(merged.summary, count(14, 7, 2, 0));
         assert_eq!(merged.subtests, Some(count(34, 14, 0, 0)));
-        assert_eq!(merged.groups.0["dom"].summary, count(8, 3, 0, 0));
-        assert_eq!(merged.groups.0["xhr"].summary, count(6, 4, 2, 0));
+        assert_eq!(merged.groups.get("dom").unwrap().summary, count(8, 3, 0, 0));
+        assert_eq!(merged.groups.get("xhr").unwrap().summary, count(6, 4, 2, 0));
         assert_eq!(
             merged
                 .shards
-                .0
+                .as_slice()
                 .iter()
                 .map(|s| s.shard.unwrap().index)
                 .collect::<Vec<_>>(),

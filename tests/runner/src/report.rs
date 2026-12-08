@@ -6,6 +6,7 @@ pub mod summarize;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::AddAssign;
 
 use serde::{Deserialize, Serialize};
 
@@ -70,14 +71,6 @@ impl CountSummary {
         self.passed + self.failed + self.timed_out + self.skipped + self.other
     }
 
-    pub fn add_assign(&mut self, rhs: &Self) {
-        self.passed += rhs.passed;
-        self.failed += rhs.failed;
-        self.timed_out += rhs.timed_out;
-        self.skipped += rhs.skipped;
-        self.other += rhs.other;
-    }
-
     pub fn pass_rate(&self) -> String {
         let total = self.total();
         if total == 0 {
@@ -100,6 +93,16 @@ impl CountSummary {
     }
 }
 
+impl AddAssign<&Self> for CountSummary {
+    fn add_assign(&mut self, rhs: &Self) {
+        self.passed += rhs.passed;
+        self.failed += rhs.failed;
+        self.timed_out += rhs.timed_out;
+        self.skipped += rhs.skipped;
+        self.other += rhs.other;
+    }
+}
+
 impl fmt::Display for CountSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -116,9 +119,23 @@ impl fmt::Display for CountSummary {
 
 /// Top-level summary Markdown table combining primary and optional subtest counts.
 pub struct OverallTable<'a> {
-    pub primary_label: &'a str,
-    pub summary: &'a CountSummary,
-    pub subtests: Option<&'a CountSummary>,
+    primary_label: &'a str,
+    summary: &'a CountSummary,
+    subtests: Option<&'a CountSummary>,
+}
+
+impl<'a> OverallTable<'a> {
+    pub fn new(
+        suite: SuiteKind,
+        summary: &'a CountSummary,
+        subtests: Option<&'a CountSummary>,
+    ) -> Self {
+        Self {
+            primary_label: suite.primary_label(),
+            summary,
+            subtests,
+        }
+    }
 }
 
 impl ToMarkdown for OverallTable<'_> {
@@ -148,25 +165,48 @@ pub struct GroupReport {
     pub subtests: Option<CountSummary>,
 }
 
+impl GroupReport {
+    pub fn merge(&mut self, rhs: &Self) {
+        self.summary += &rhs.summary;
+        if let Some(sub) = &rhs.subtests {
+            *self.subtests.get_or_insert_with(CountSummary::default) += sub;
+        }
+    }
+}
+
 /// Ordered per-group breakdown serialized transparently as a JSON map and rendered as a table.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct GroupBreakdown(pub BTreeMap<String, GroupReport>);
+pub struct GroupBreakdown(BTreeMap<String, GroupReport>);
 
 impl GroupBreakdown {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    pub fn entry(&mut self, name: String) -> &mut GroupReport {
+        self.0.entry(name).or_default()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &GroupReport)> {
+        self.0.iter()
+    }
+
     pub fn merge_entry(&mut self, name: &str, group: &GroupReport) {
-        let entry = self.0.entry(name.to_string()).or_default();
-        entry.summary.add_assign(&group.summary);
-        if let Some(sub) = &group.subtests {
-            entry
-                .subtests
-                .get_or_insert_with(CountSummary::default)
-                .add_assign(sub);
+        self.0.entry(name.to_string()).or_default().merge(group);
+    }
+
+    pub fn section_markdown(&self, heading: &str) -> String {
+        if self.is_empty() {
+            String::new()
+        } else {
+            format!("### {heading}\n\n{}", self.to_markdown())
         }
+    }
+
+    #[cfg(test)]
+    pub fn get(&self, name: &str) -> Option<&GroupReport> {
+        self.0.get(name)
     }
 }
 
@@ -256,26 +296,13 @@ impl ToMarkdown for SuiteReport {
             self.jobs,
             format_duration(self.duration_ms)
         );
-        let overall = OverallTable {
-            primary_label: self.suite.primary_label(),
-            summary: &self.summary,
-            subtests: self.subtests.as_ref(),
-        }
-        .to_markdown();
-        let groups_section = if self.groups.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "### {}\n\n{}",
-                self.suite.group_heading(),
-                self.groups.to_markdown()
-            )
-        };
+        let overall =
+            OverallTable::new(self.suite, &self.summary, self.subtests.as_ref()).to_markdown();
         output::join_sections([
             format!("## {} Summary", self.suite.title()),
             meta,
             overall,
-            groups_section,
+            self.groups.section_markdown(self.suite.group_heading()),
         ])
     }
 }
@@ -361,7 +388,7 @@ mod tests {
             skipped: 0,
             other: 1,
         };
-        summary.add_assign(&extra);
+        summary += &extra;
         assert_eq!(summary.total(), 14);
         assert_eq!(summary.pass_rate(), "50.0%");
         assert_eq!(
