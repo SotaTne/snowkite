@@ -9,14 +9,14 @@ use tokio::task::JoinHandle;
 
 /// A running Snowkite CDP endpoint — either hosted in-process on an ephemeral
 /// loopback port or attached to an external `SNOWKITE_CDP_WS` URL.
-pub struct RunningServer {
+pub struct RunningCdpServer {
     ws_endpoint: String,
     external: bool,
     shutdown: Option<oneshot::Sender<()>>,
     handle: Option<JoinHandle<()>>,
 }
 
-impl RunningServer {
+impl RunningCdpServer {
     /// Start an in-process `CdpServer` on `127.0.0.1:0`, or attach to
     /// `SNOWKITE_CDP_WS` if set in the environment.
     pub async fn start() -> Result<Self, String> {
@@ -75,7 +75,7 @@ impl RunningServer {
     }
 }
 
-impl Drop for RunningServer {
+impl Drop for RunningCdpServer {
     fn drop(&mut self) {
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());

@@ -10,7 +10,7 @@ use tokio::process::Child;
 use tokio::time::sleep;
 use url::Url;
 
-use crate::actions::{fs as xfs, python};
+use crate::infra::{fs as xfs, python};
 
 const DEFAULT_BASE_URL: &str = "http://localhost:8000";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);

@@ -1,4 +1,8 @@
+use std::path::PathBuf;
+
 use clap::{Args, Parser, Subcommand};
+
+use crate::selection::ShardSpec;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -21,6 +25,34 @@ pub enum Command {
     Wpt(WptArgs),
 }
 
+/// Shared execution, sharding, reporting, and cache-setup flags flattened into every suite.
+#[derive(Debug, Args)]
+pub struct CommonRunArgs {
+    /// Filter allow-listed entries by substring.
+    #[arg(short = 'f', long = "filter", value_name = "SUBSTR")]
+    pub filter: Option<String>,
+
+    /// Worker count (`0` or omitted = auto max logical CPUs).
+    #[arg(short = 'j', long = "jobs", value_name = "COUNT")]
+    pub jobs: Option<usize>,
+
+    /// Run only a deterministic 1-indexed shard (e.g. 1/8).
+    #[arg(long = "shard", value_name = "INDEX/TOTAL")]
+    pub shard: Option<ShardSpec>,
+
+    /// Write a machine-readable JSON summary report to this path.
+    #[arg(long = "json-out", value_name = "PATH")]
+    pub json_out: Option<PathBuf>,
+
+    /// Ensure the upstream suite cache is set up and exit without running tests.
+    #[arg(long)]
+    pub setup_only: bool,
+
+    /// Rebuild the upstream suite cache even if it is already up to date.
+    #[arg(long)]
+    pub force_setup: bool,
+}
+
 #[derive(Debug, Args)]
 pub struct PwArgs {
     /// Allow-listed spec filenames to run (e.g. page-basic.spec.ts).
@@ -30,21 +62,12 @@ pub struct PwArgs {
     #[arg(short = 's', long = "spec", value_name = "FILE")]
     pub spec: Vec<String>,
 
-    /// Filter allow-listed specs by filename substring.
-    #[arg(short = 'f', long = "filter", value_name = "SUBSTR")]
-    pub filter: Option<String>,
-
     /// Pass `--grep <REGEX>` to the Playwright test runner.
     #[arg(short = 'g', long = "grep", value_name = "REGEX")]
     pub grep: Option<String>,
 
-    /// Ensure the Playwright cache is set up and exit without running tests.
-    #[arg(long)]
-    pub setup_only: bool,
-
-    /// Rebuild the Playwright cache even if the stamp matches.
-    #[arg(long)]
-    pub force_setup: bool,
+    #[command(flatten)]
+    pub common: CommonRunArgs,
 }
 
 #[derive(Debug, Args)]
@@ -52,11 +75,7 @@ pub struct WptArgs {
     /// Explicit WPT test paths to run (e.g. /dom/nodes/CharacterData-data.html).
     pub tests: Vec<String>,
 
-    /// Filter allow-listed WPT paths by substring (e.g. /dom/nodes/).
-    #[arg(short = 'f', long = "filter", value_name = "SUBSTR")]
-    pub filter: Option<String>,
-
-    /// Cap the number of WPT files executed in a single run.
+    /// Cap the number of WPT files executed in a single run (applied after `--shard`).
     #[arg(short = 'n', long = "limit", value_name = "COUNT")]
     pub limit: Option<usize>,
 
@@ -64,17 +83,12 @@ pub struct WptArgs {
     #[arg(long = "timeout-ms", default_value_t = 5_000, value_name = "MS")]
     pub timeout_ms: u64,
 
-    /// Ensure the WPT checkout is synced to the pinned revision and exit.
-    #[arg(long)]
-    pub setup_only: bool,
-
-    /// Re-clone the WPT cache even if HEAD matches the pinned revision.
-    #[arg(long)]
-    pub force_setup: bool,
-
     /// Print per-test outcome lines even for passing tests.
     #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
+
+    #[command(flatten)]
+    pub common: CommonRunArgs,
 }
 
 #[cfg(test)]

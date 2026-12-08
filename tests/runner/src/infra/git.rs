@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::actions::fs as xfs;
-use crate::actions::process::run_checked;
+use crate::infra::fs as xfs;
+use crate::infra::process::run_checked;
 
 /// List all `*.patch` files in `patch_dir` sorted lexicographically.
 pub fn list_patches(patch_dir: &Path) -> Result<Vec<PathBuf>, String> {
