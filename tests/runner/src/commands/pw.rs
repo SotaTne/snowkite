@@ -72,19 +72,27 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
 
     let allow_list = specs::load_allow_list(&vendor_pw.join("pw-tests.json"))?;
     let requested: Vec<String> = args.spec.into_iter().chain(args.specs).collect();
-    let selected = specs::select_items(&allow_list, args.filter.as_deref(), &requested);
+    let mut selected = specs::select_items(&allow_list, args.filter.as_deref(), &requested);
+    if let Some(shard) = args.shard {
+        selected = specs::apply_shard(&selected, shard);
+    }
     if selected.is_empty() {
         return Err("no allow-listed Playwright specs matched selection".to_string());
     }
 
+    let jobs = specs::resolve_jobs(args.jobs);
     let out_dir = cfg.results_dir("pw");
     xfs::ensure_dir(&out_dir)?;
     let json_out = out_dir.join("report.json");
     let _ = fs::remove_file(&json_out);
 
     let server = RunningServer::start().await?;
+    let shard_note = args
+        .shard
+        .map(|s| format!(" [shard {s}]"))
+        .unwrap_or_default();
     println!(
-        "[pw] running {} spec(s) against {}{}",
+        "[pw] running {} spec(s) with {jobs} worker(s){shard_note} against {}{}",
         selected.len(),
         server.ws_endpoint(),
         if server.is_external() {
@@ -98,6 +106,7 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
         "packages/playwright/cli.js".to_string(),
         "test".to_string(),
         "--config=tests/kitesurf/playwright.config.ts".to_string(),
+        format!("--workers={jobs}"),
     ];
     node_args.extend(selected);
     if let Some(grep) = args.grep {
@@ -105,6 +114,7 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
         node_args.push(grep);
     }
 
+    let started = std::time::Instant::now();
     let json_out_str = json_out.to_string_lossy().into_owned();
     let status = node::run_node(
         &pw_dir,
@@ -116,12 +126,20 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
         ],
     )
     .await?;
+    let duration_ms = started.elapsed().as_millis() as u64;
     server.stop().await;
 
     if json_out.exists() {
         let raw = fs::read_to_string(&json_out)
             .map_err(|e| format!("failed to read {}: {e}", json_out.display()))?;
-        println!("\n[pw] summary: {}", summarize_report(&raw)?);
+        let summary = summarize_report(&raw)?;
+        println!(
+            "\n[pw] summary: {summary} ({:.2}s)",
+            duration_ms as f64 / 1000.0
+        );
+        if let Some(out_path) = args.json_out {
+            write_pw_json_report(&out_path, args.shard, jobs, duration_ms, &summary)?;
+        }
     }
 
     Ok(if status.success() {
@@ -129,6 +147,47 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+#[derive(Serialize)]
+struct PwJsonReport {
+    suite: &'static str,
+    shard: Option<specs::ShardSpec>,
+    jobs: usize,
+    duration_ms: u64,
+    passed: usize,
+    failed: usize,
+    timed_out: usize,
+    skipped: usize,
+    total: usize,
+}
+
+fn write_pw_json_report(
+    path: &Path,
+    shard: Option<specs::ShardSpec>,
+    jobs: usize,
+    duration_ms: u64,
+    summary: &ReportSummary,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            xfs::ensure_dir(parent)?;
+        }
+    }
+    let report = PwJsonReport {
+        suite: "pw",
+        shard,
+        jobs,
+        duration_ms,
+        passed: summary.passed,
+        failed: summary.failed,
+        timed_out: summary.timed_out,
+        skipped: summary.skipped,
+        total: summary.total(),
+    };
+    let json = serde_json::to_string_pretty(&report)
+        .map_err(|e| format!("failed to serialize PW report JSON: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
 fn ensure_setup(

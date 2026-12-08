@@ -1,11 +1,13 @@
 //! `cargo suite wpt` — in-process Web Platform Tests (WPT) runner using `snowkite-runtime`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use snowkite_io_std::{ReqwestTransport, TokioClock};
 use snowkite_runtime::{run_until_idle, Browser, EventLoopOptions};
 use snowkite_state_std::MemoryStateProvider;
@@ -46,7 +48,10 @@ const WPT_INIT_HOOK_JS: &str = r#"(() => {
   };
 })()"#;
 
-const WPT_DISPATCH_LOAD_JS: &str = r#"(() => {
+/// Dispatches `DOMContentLoaded` and `load`, then immediately returns the serialized
+/// result JSON if `testharness.js` already completed synchronously (avoiding two extra
+/// V8 round-trips on synchronous tests). Returns an empty string when async work remains.
+const WPT_DISPATCH_AND_MAYBE_SCRAPE_JS: &str = r#"(() => {
   globalThis.__snowkite_wpt_attach?.();
   try {
     if (typeof document !== "undefined" && typeof Event === "function") {
@@ -58,6 +63,10 @@ const WPT_DISPATCH_LOAD_JS: &str = r#"(() => {
       window.dispatchEvent(new Event("load"));
     }
   } catch {}
+  if (globalThis.__snowkite_wpt_result) {
+    return JSON.stringify(globalThis.__snowkite_wpt_result);
+  }
+  return "";
 })()"#;
 
 const HARNESS_SCRAPE_JS: &str = r#"(() => {
@@ -107,6 +116,38 @@ enum FileOutcome {
     Error(String),
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+struct WptFileCounts {
+    passed: usize,
+    failed: usize,
+    timed_out: usize,
+    total: usize,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+struct WptSubtestCounts {
+    passed: usize,
+    failed: usize,
+    total: usize,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+struct WptAreaSummary {
+    files: WptFileCounts,
+    subtests: WptSubtestCounts,
+}
+
+#[derive(Debug, Serialize)]
+struct WptJsonReport {
+    suite: &'static str,
+    shard: Option<specs::ShardSpec>,
+    jobs: usize,
+    duration_ms: u64,
+    files: WptFileCounts,
+    subtests: WptSubtestCounts,
+    areas: BTreeMap<String, WptAreaSummary>,
+}
+
 pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
     let wpt_dir = cfg.cache_dir("wpt", Some("SNOWKITE_WPT_DIR"));
     let vendor_wpt = cfg.vendor_suite_dir("wpt");
@@ -132,6 +173,9 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
 
     let allow_list = specs::load_allow_list(&vendor_wpt.join("wpt-tests.json"))?;
     let mut selected = specs::select_items(&allow_list, args.filter.as_deref(), &args.tests);
+    if let Some(shard) = args.shard {
+        selected = specs::apply_shard(&selected, shard);
+    }
     if let Some(limit) = args.limit {
         selected.truncate(limit);
     }
@@ -139,10 +183,15 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
         return Err("no allow-listed WPT tests matched selection".to_string());
     }
 
+    let jobs = specs::resolve_jobs(args.jobs).min(selected.len()).max(1);
     let work_dir = cfg.results_dir("wpt");
     let server = WptServer::start(&wpt_dir, &work_dir).await?;
+    let shard_note = args
+        .shard
+        .map(|s| format!(" [shard {s}]"))
+        .unwrap_or_default();
     println!(
-        "[wpt] running {} test(s) against {}{}",
+        "[wpt] running {} test(s) with {jobs} worker(s){shard_note} against {}{}",
         selected.len(),
         server.base_url(),
         if server.is_external() {
@@ -153,21 +202,162 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
     );
 
     let per_test_timeout = Duration::from_millis(args.timeout_ms);
+    let started = Instant::now();
+    let base_url = server.base_url().to_string();
+    let selected_owned = selected;
+
+    // Run V8 isolates on dedicated OS worker threads (`JsRuntime` is `!Send` and
+    // `SnapshotGate` allows true multi-thread parallelism for `SnapshotKey::DomShim`).
+    let outcomes = tokio::task::spawn_blocking(move || {
+        execute_parallel(&selected_owned, &base_url, jobs, per_test_timeout)
+    })
+    .await
+    .map_err(|e| format!("WPT worker pool panicked: {e}"))?;
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    server.stop().await;
+
+    let (summary, report) = aggregate_outcomes(
+        &outcomes,
+        args.shard,
+        jobs,
+        duration_ms,
+        args.timeout_ms,
+        args.verbose,
+    );
+
+    println!(
+        "\n[wpt] files:    {summary} ({:.2}s)",
+        duration_ms as f64 / 1000.0
+    );
+    println!(
+        "[wpt] subtests: PASS={} FAIL={} (total {})",
+        report.subtests.passed, report.subtests.failed, report.subtests.total
+    );
+
+    if let Some(out_path) = args.json_out {
+        write_wpt_json_report(&out_path, &report)?;
+    }
+
+    Ok(if summary.failed == 0 && summary.timed_out == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn execute_parallel(
+    selected: &[String],
+    base_url: &str,
+    jobs: usize,
+    per_test_timeout: Duration,
+) -> Vec<(String, FileOutcome)> {
+    let next_idx = AtomicUsize::new(0);
+    let mut indexed: Vec<(usize, FileOutcome)> = Vec::with_capacity(selected.len());
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(jobs);
+        for _ in 0..jobs {
+            let next_ref = &next_idx;
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let msg = format!("tokio worker runtime init failed: {e}");
+                        loop {
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= selected.len() {
+                                break;
+                            }
+                            local.push((idx, FileOutcome::Error(msg.clone())));
+                        }
+                        return local;
+                    }
+                };
+                let transport = match ReqwestTransport::new() {
+                    Ok(t) => t,
+                    Err(e) => {
+                        let msg = format!("HTTP transport init failed: {e}");
+                        loop {
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= selected.len() {
+                                break;
+                            }
+                            local.push((idx, FileOutcome::Error(msg.clone())));
+                        }
+                        return local;
+                    }
+                };
+
+                loop {
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= selected.len() {
+                        break;
+                    }
+                    let url = format!("{base_url}{}", selected[idx]);
+                    let outcome =
+                        rt.block_on(run_single_test(&url, transport.clone(), per_test_timeout));
+                    local.push((idx, outcome));
+                }
+                local
+            }));
+        }
+
+        for handle in handles {
+            if let Ok(part) = handle.join() {
+                indexed.extend(part);
+            }
+        }
+    });
+
+    indexed.sort_unstable_by_key(|(idx, _)| *idx);
+    indexed
+        .into_iter()
+        .map(|(idx, outcome)| (selected[idx].clone(), outcome))
+        .collect()
+}
+
+fn area_of_path(test_path: &str) -> String {
+    test_path
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("root")
+        .to_string()
+}
+
+fn aggregate_outcomes(
+    outcomes: &[(String, FileOutcome)],
+    shard: Option<specs::ShardSpec>,
+    jobs: usize,
+    duration_ms: u64,
+    timeout_ms: u64,
+    verbose: bool,
+) -> (ReportSummary, WptJsonReport) {
     let mut summary = ReportSummary::default();
     let mut total_sub_passed = 0usize;
     let mut total_sub_failed = 0usize;
+    let mut areas: BTreeMap<String, WptAreaSummary> = BTreeMap::new();
 
-    for test_path in &selected {
-        let url = format!("{}{}", server.base_url(), test_path);
-        let outcome = run_single_test(&url, per_test_timeout).await;
+    for (test_path, outcome) in outcomes {
+        let area = areas.entry(area_of_path(test_path)).or_default();
+        area.files.total += 1;
         match outcome {
             FileOutcome::Pass {
                 sub_passed,
                 sub_total,
             } => {
                 summary.passed += 1;
+                area.files.passed += 1;
                 total_sub_passed += sub_passed;
-                if args.verbose {
+                area.subtests.passed += sub_passed;
+                area.subtests.total += sub_total;
+                if verbose {
                     println!("PASS  {test_path} ({sub_passed}/{sub_total})");
                 }
             }
@@ -177,34 +367,59 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
                 detail,
             } => {
                 summary.failed += 1;
+                area.files.failed += 1;
+                let sub_failed = sub_total.saturating_sub(*sub_passed);
                 total_sub_passed += sub_passed;
-                total_sub_failed += sub_total.saturating_sub(sub_passed);
+                total_sub_failed += sub_failed;
+                area.subtests.passed += sub_passed;
+                area.subtests.failed += sub_failed;
+                area.subtests.total += sub_total;
                 println!("FAIL  {test_path} ({sub_passed}/{sub_total}) {detail}");
             }
             FileOutcome::Timeout => {
                 summary.timed_out += 1;
-                println!("TIME  {test_path} (>{}ms)", args.timeout_ms);
+                area.files.timed_out += 1;
+                println!("TIME  {test_path} (>{timeout_ms}ms)");
             }
             FileOutcome::Error(msg) => {
                 summary.failed += 1;
+                area.files.failed += 1;
                 println!("ERR   {test_path} -> {msg}");
             }
         }
     }
 
-    server.stop().await;
+    let report = WptJsonReport {
+        suite: "wpt",
+        shard,
+        jobs,
+        duration_ms,
+        files: WptFileCounts {
+            passed: summary.passed,
+            failed: summary.failed,
+            timed_out: summary.timed_out,
+            total: summary.total(),
+        },
+        subtests: WptSubtestCounts {
+            passed: total_sub_passed,
+            failed: total_sub_failed,
+            total: total_sub_passed + total_sub_failed,
+        },
+        areas,
+    };
 
-    println!("\n[wpt] files:    {summary}");
-    println!(
-        "[wpt] subtests: PASS={total_sub_passed} FAIL={total_sub_failed} (total {})",
-        total_sub_passed + total_sub_failed
-    );
+    (summary, report)
+}
 
-    Ok(if summary.failed == 0 && summary.timed_out == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+fn write_wpt_json_report(path: &Path, report: &WptJsonReport) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            xfs::ensure_dir(parent)?;
+        }
+    }
+    let json = serde_json::to_string_pretty(report)
+        .map_err(|e| format!("failed to serialize WPT report JSON: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
 fn load_revision(path: &Path) -> Result<String, String> {
@@ -248,11 +463,11 @@ fn ensure_setup(
     Ok(false)
 }
 
-async fn run_single_test(url: &str, per_test_timeout: Duration) -> FileOutcome {
-    let transport = match ReqwestTransport::new() {
-        Ok(t) => t,
-        Err(e) => return FileOutcome::Error(format!("HTTP transport init failed: {e}")),
-    };
+async fn run_single_test(
+    url: &str,
+    transport: ReqwestTransport,
+    per_test_timeout: Duration,
+) -> FileOutcome {
     let clock = TokioClock::new();
     let mut browser = Browser::new(MemoryStateProvider::new(), transport);
 
@@ -267,30 +482,28 @@ async fn run_single_test(url: &str, per_test_timeout: Duration) -> FileOutcome {
         Err(_) => return FileOutcome::Timeout,
     };
 
-    if let Err(e) = page.eval_to_string(WPT_DISPATCH_LOAD_JS) {
-        return FileOutcome::Error(first_line(&e.to_string()));
+    let sync_result = match page.eval_to_string(WPT_DISPATCH_AND_MAYBE_SCRAPE_JS) {
+        Ok(s) => s,
+        Err(e) => return FileOutcome::Error(first_line(&e.to_string())),
+    };
+
+    if !sync_result.is_empty() {
+        return classify_page_result(&sync_result);
     }
 
-    let already_done = page
-        .eval_to_string("Boolean(globalThis.__snowkite_wpt_result)")
-        .ok()
-        .is_some_and(|v| v == "true");
-
-    if !already_done {
-        let options = EventLoopOptions {
-            timeout: Some(per_test_timeout),
-            ..Default::default()
-        };
-        match timeout(
-            per_test_timeout,
-            run_until_idle(&mut browser, &clock, &mut page, options),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => return FileOutcome::Error(first_line(&e.to_string())),
-            Err(_) => return FileOutcome::Timeout,
-        }
+    let options = EventLoopOptions {
+        timeout: Some(per_test_timeout),
+        ..Default::default()
+    };
+    match timeout(
+        per_test_timeout,
+        run_until_idle(&mut browser, &clock, &mut page, options),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => return FileOutcome::Error(first_line(&e.to_string())),
+        Err(_) => return FileOutcome::Timeout,
     }
 
     let raw = match page.eval_to_string(HARNESS_SCRAPE_JS) {
@@ -390,5 +603,40 @@ mod tests {
             classify_page_result(missing),
             FileOutcome::Error(_)
         ));
+    }
+
+    #[test]
+    fn aggregate_outcomes_computes_overall_and_per_area_totals() {
+        let outcomes = vec![
+            (
+                "/dom/nodes/a.html".to_string(),
+                FileOutcome::Pass {
+                    sub_passed: 3,
+                    sub_total: 3,
+                },
+            ),
+            (
+                "/dom/events/b.html".to_string(),
+                FileOutcome::Fail {
+                    sub_passed: 1,
+                    sub_total: 4,
+                    detail: "boom".to_string(),
+                },
+            ),
+            ("/xhr/c.html".to_string(), FileOutcome::Timeout),
+        ];
+        let shard = Some(specs::ShardSpec { index: 1, total: 8 });
+        let (summary, report) = aggregate_outcomes(&outcomes, shard, 4, 1234, 5000, false);
+
+        assert_eq!(summary.passed, 1);
+        assert_eq!(summary.failed, 1);
+        assert_eq!(summary.timed_out, 1);
+        assert_eq!(report.files.total, 3);
+        assert_eq!(report.subtests.passed, 4);
+        assert_eq!(report.subtests.failed, 3);
+        assert_eq!(report.subtests.total, 7);
+        assert_eq!(report.areas["dom"].files.passed, 1);
+        assert_eq!(report.areas["dom"].files.failed, 1);
+        assert_eq!(report.areas["xhr"].files.timed_out, 1);
     }
 }

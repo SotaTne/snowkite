@@ -1,4 +1,8 @@
+use std::path::PathBuf;
+
 use clap::{Args, Parser, Subcommand};
+
+use crate::actions::specs::ShardSpec;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -38,6 +42,18 @@ pub struct PwArgs {
     #[arg(short = 'g', long = "grep", value_name = "REGEX")]
     pub grep: Option<String>,
 
+    /// Worker count (`0` or omitted = auto max logical CPUs).
+    #[arg(short = 'j', long = "jobs", value_name = "COUNT")]
+    pub jobs: Option<usize>,
+
+    /// Run only a deterministic 1-indexed shard (e.g. 1/8).
+    #[arg(long = "shard", value_name = "INDEX/TOTAL")]
+    pub shard: Option<ShardSpec>,
+
+    /// Write a machine-readable JSON summary report to this path.
+    #[arg(long = "json-out", value_name = "PATH")]
+    pub json_out: Option<PathBuf>,
+
     /// Ensure the Playwright cache is set up and exit without running tests.
     #[arg(long)]
     pub setup_only: bool,
@@ -56,9 +72,21 @@ pub struct WptArgs {
     #[arg(short = 'f', long = "filter", value_name = "SUBSTR")]
     pub filter: Option<String>,
 
-    /// Cap the number of WPT files executed in a single run.
+    /// Cap the number of WPT files executed in a single run (applied after `--shard`).
     #[arg(short = 'n', long = "limit", value_name = "COUNT")]
     pub limit: Option<usize>,
+
+    /// Worker thread count (`0` or omitted = auto max logical CPUs).
+    #[arg(short = 'j', long = "jobs", value_name = "COUNT")]
+    pub jobs: Option<usize>,
+
+    /// Run only a deterministic 1-indexed shard (e.g. 1/8).
+    #[arg(long = "shard", value_name = "INDEX/TOTAL")]
+    pub shard: Option<ShardSpec>,
+
+    /// Write a machine-readable JSON summary report to this path.
+    #[arg(long = "json-out", value_name = "PATH")]
+    pub json_out: Option<PathBuf>,
 
     /// Per-test timeout in milliseconds.
     #[arg(long = "timeout-ms", default_value_t = 5_000, value_name = "MS")]
