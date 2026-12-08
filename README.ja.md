@@ -35,6 +35,8 @@ Snowkite は [Kitesurf](https://github.com/cloudflare/kitesurf) のコアを土�
 - コアは**書き換えない**。Snowkite は diff / パッチシリーズで upstream に追随する。
 - 単一バイナリとしてリリースする。
 
+ディレクトリ構成と各クレート・パッケージの役割は、[開発者向け構成ガイド](docs/architecture.md)を参照してください。
+
 ## ゴール / 非ゴール
 
 **ゴール**
