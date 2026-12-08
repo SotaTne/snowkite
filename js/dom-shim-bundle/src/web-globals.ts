@@ -1,6 +1,8 @@
 // Minimal Web Platform globals required by dom-shim inside a bare V8 isolate
 // (where only ECMAScript built-ins exist before Snowkite's runtime installs full Web APIs).
 
+import { TextDecoder, TextEncoder } from "./encoding.ts";
+
 const g = globalThis as Record<string, unknown>;
 
 if (typeof g.queueMicrotask !== "function") {
@@ -17,77 +19,13 @@ if (typeof g.performance !== "object" || g.performance === null) {
   };
 }
 
-if (typeof g.TextEncoder !== "function") {
-  class SimpleTextEncoder {
-    readonly encoding = "utf-8";
-    encode(input = ""): Uint8Array {
-      const str = String(input);
-      const out: number[] = [];
-      for (let i = 0; i < str.length; i++) {
-        let code = str.charCodeAt(i);
-        if (code < 0x80) {
-          out.push(code);
-        } else if (code < 0x800) {
-          out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-        } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
-          const next = str.charCodeAt(++i);
-          code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
-          out.push(
-            0xf0 | (code >> 18),
-            0x80 | ((code >> 12) & 0x3f),
-            0x80 | ((code >> 6) & 0x3f),
-            0x80 | (code & 0x3f),
-          );
-        } else {
-          out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-        }
-      }
-      return new Uint8Array(out);
-    }
-  }
-  g.TextEncoder = SimpleTextEncoder;
-}
-
-if (typeof g.TextDecoder !== "function") {
-  class SimpleTextDecoder {
-    readonly encoding: string;
-    constructor(label = "utf-8") {
-      this.encoding = String(label).toLowerCase();
-    }
-    decode(input?: ArrayBufferView | ArrayBuffer): string {
-      if (!input) return "";
-      const bytes =
-        input instanceof ArrayBuffer
-          ? new Uint8Array(input)
-          : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-      let out = "";
-      for (let i = 0; i < bytes.length; ) {
-        const b0 = bytes[i++];
-        if (b0 < 0x80) {
-          out += String.fromCharCode(b0);
-        } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
-          const b1 = bytes[i++];
-          out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
-        } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
-          const b1 = bytes[i++];
-          const b2 = bytes[i++];
-          out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
-        } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
-          const b1 = bytes[i++];
-          const b2 = bytes[i++];
-          const b3 = bytes[i++];
-          const cp =
-            (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)) -
-            0x10000;
-          out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
-        } else {
-          out += "\ufffd";
-        }
-      }
-      return out;
-    }
-  }
-  g.TextDecoder = SimpleTextDecoder;
+// V8 ships no Encoding API; install the Encoding Standard implementation (see `encoding.ts`).
+// Defined at module load because dom-shim captures these globals before page scripts run.
+for (const [name, value] of [
+  ["TextEncoder", TextEncoder],
+  ["TextDecoder", TextDecoder],
+] as const) {
+  Object.defineProperty(g, name, { value, configurable: true, writable: true, enumerable: false });
 }
 
 if (typeof g.URLSearchParams !== "function") {

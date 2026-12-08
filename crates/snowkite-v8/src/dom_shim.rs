@@ -146,6 +146,41 @@ mod tests {
     }
 
     #[test]
+    fn dom_shim_text_decoder_uses_native_encoding_backend() {
+        let dom = DomHandle::new("<html><body></body></html>", "https://enc.test/");
+        let initial_page_state = InitialPageState::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &initial_page_state, test_host()).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                let fatalErr = "", labelErr = "";
+                try { new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array([0xff])); }
+                catch (e) { fatalErr = e.name; }
+                try { new TextDecoder("nope"); } catch (e) { labelErr = e.name; }
+                const stream = new TextDecoder();
+                const part1 = stream.decode(new Uint8Array([0xe3, 0x81]), { stream: true });
+                const part2 = stream.decode(new Uint8Array([0x82]));
+                const into = new Uint8Array(4);
+                const r = new TextEncoder().encodeInto("a\u{3042}\ud800", into);
+                [
+                    new TextDecoder("shift_jis").decode(new Uint8Array([0x82, 0xa0])),
+                    new TextDecoder("latin1").encoding,
+                    fatalErr, labelErr, part1 === "", part2,
+                    new TextEncoder().encode("\ud800").join(","),
+                    r.read, r.written,
+                ].join("|")
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(
+            out,
+            "あ|windows-1252|TypeError|RangeError|true|あ|239,191,189|2|4"
+        );
+    }
+
+    #[test]
     fn dom_shim_window_globals_expose_self_location_navigator_and_base64() {
         let dom = DomHandle::new(
             "<html><body></body></html>",

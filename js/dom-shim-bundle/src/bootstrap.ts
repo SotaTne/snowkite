@@ -1,6 +1,7 @@
 // Declarative per-isolate bootstrap wiring: connects Kitesurf's `dom-shim` and
 // Snowkite's Web API extensions to the private Rust `core` / `hooks` channel.
 
+import { bindTextDecoderBackend } from "./encoding.ts";
 import { installDocumentWrite } from "./document-write.ts";
 import { installFetch, type RejectFetchHook, type ResolveFetchHook } from "./fetch.ts";
 import {
@@ -67,6 +68,9 @@ export function registerBootstrapHook(buildDom: BuildDom): void {
     // The currently running `bootstrapDom` invocation continues uninterrupted,
     // while ensuring DOM initialization, error paths, and page scripts never observe it.
     delete global[BOOTSTRAP_HOOK];
+
+    // 0. Bind the native Encoding backend before dom-shim constructs any `TextDecoder`.
+    bindTextDecoderBackend(core);
 
     // 1. Install Kitesurf's `dom-shim` globals (`document`, `window`, DOM classes).
     const bag = buildDom(core, initialPageState);

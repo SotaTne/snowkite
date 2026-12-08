@@ -8,6 +8,7 @@ use kitesurf_core::DomHandle;
 
 use crate::bridge;
 use crate::dom_shim::{InitialPageState, BOOTSTRAP_HOOK};
+use crate::encoding::TextDecoderTable;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::host_callbacks::HostCallbacksHandle;
 use crate::host_contract::conv::{FromHookReturn, ToHookArgs};
@@ -112,6 +113,7 @@ impl JsRuntime {
         isolate.set_slot(Rc::clone(&dom));
         isolate.set_slot(unhandled_rejections.clone());
         isolate.set_slot(host);
+        isolate.set_slot(TextDecoderTable::default());
 
         Self {
             v8: V8Context::new(isolate, snapshot_guard),

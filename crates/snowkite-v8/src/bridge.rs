@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
+use crate::encoding::{self, TextDecoderTable};
 use crate::host_callbacks::HostCallbacksHandle;
 use crate::value::JsValue;
 
@@ -68,6 +69,17 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "innerHTML", cb_inner_html);
     bind_fn(scope, core_obj, "innerHtml", cb_inner_html);
     bind_fn(scope, core_obj, "serializeXml", cb_serialize_xml);
+
+    // Encoding Standard (`TextDecoder`)
+    bind_fn(
+        scope,
+        core_obj,
+        "textDecoderEncoding",
+        cb_text_decoder_encoding,
+    );
+    bind_fn(scope, core_obj, "textDecoderNew", cb_text_decoder_new);
+    bind_fn(scope, core_obj, "textDecoderDecode", cb_text_decoder_decode);
+    bind_fn(scope, core_obj, "textDecoderFree", cb_text_decoder_free);
     bind_fn(scope, core_obj, "applyOps", cb_apply_ops);
 
     // Shadow DOM & detached roots
@@ -763,6 +775,68 @@ fn cb_serialize_xml(
     let scripted_names = arg_string(scope, &args, 1);
     let xml = dom.serialize_xml(node_id, &scripted_names);
     set_string(scope, &mut rv, &xml);
+}
+
+fn cb_text_decoder_encoding(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let label = arg_string(scope, &args, 0);
+    match encoding::canonical_name(&label) {
+        Some(name) => set_string(scope, &mut rv, &name),
+        None => rv.set_null(),
+    }
+}
+
+/// Returns a decoder handle, or `-1` when the label is unsupported.
+fn cb_text_decoder_new(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let label = arg_string(scope, &args, 0);
+    let fatal = args.get(1).boolean_value(scope);
+    let ignore_bom = args.get(2).boolean_value(scope);
+    let id = scope
+        .get_slot::<TextDecoderTable>()
+        .expect("missing TextDecoderTable isolate slot")
+        .borrow_mut()
+        .create(&label, fatal, ignore_bom);
+    rv.set_int32(id.map_or(-1, |id| id as i32));
+}
+
+/// Returns the decoded string, or `null` when `fatal` decoding hit a malformed sequence.
+fn cb_text_decoder_decode(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let id = arg_u32(scope, &args, 0);
+    let bytes = arg_opt_bytes(scope, &args, 1).unwrap_or_default();
+    let last = args.get(2).boolean_value(scope);
+    let decoded = scope
+        .get_slot::<TextDecoderTable>()
+        .expect("missing TextDecoderTable isolate slot")
+        .borrow_mut()
+        .decode(id, &bytes, last);
+    match decoded {
+        Ok(text) => set_string(scope, &mut rv, &text),
+        Err(_) => rv.set_null(),
+    }
+}
+
+fn cb_text_decoder_free(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    _rv: v8::ReturnValue<'_>,
+) {
+    let id = arg_u32(scope, &args, 0);
+    scope
+        .get_slot::<TextDecoderTable>()
+        .expect("missing TextDecoderTable isolate slot")
+        .borrow_mut()
+        .free(id);
 }
 
 fn cb_attach_shadow(

@@ -2,6 +2,7 @@
 
 mod bridge;
 mod dom_shim;
+mod encoding;
 mod error;
 mod host_callbacks;
 mod host_contract;

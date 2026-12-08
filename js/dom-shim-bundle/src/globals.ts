@@ -1,5 +1,7 @@
 // Shared bootstrap context and global-property installer for Snowkite's Web API modules.
 
+import type { TextDecoderHost } from "./encoding.ts";
+
 export interface InitialPageState {
   pageUrl: string;
   initialCookieString?: string;
@@ -15,7 +17,7 @@ interface ComputedStyleProperty {
 }
 
 /** Private Rust host callbacks injected into `bootstrapDom` (never exposed on `globalThis`). */
-export interface HostCore {
+export interface HostCore extends TextDecoderHost {
   scheduleTimer: (delayMs: number, repeat: boolean) => number;
   clearTimer: (id: number) => void;
   enqueueFetch: (
