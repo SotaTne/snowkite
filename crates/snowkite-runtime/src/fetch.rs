@@ -265,4 +265,104 @@ mod tests {
 
         assert_eq!(out, "1, 3|true|false|x-alpha=1, 3");
     }
+
+    #[test]
+    fn dom_shim_xhr_queues_fetches_and_dispatches_lifecycle_events() {
+        let dom =
+            snowkite_v8::DomHandle::new("<html><body></body></html>", "https://xhr.test/app/");
+        let opts = snowkite_v8::DomShimOptions::for_url(dom.base_url());
+        let host = crate::host::PageHost::new_handle();
+        let mut rt = snowkite_v8::JsRuntime::with_dom_shim(dom, &opts, host.clone()).unwrap();
+
+        rt.eval_to_string(
+            r#"
+            globalThis.xhrLog = [];
+
+            const x1 = new XMLHttpRequest();
+            x1.onreadystatechange = () => xhrLog.push("x1:rs=" + x1.readyState);
+            x1.onload = () => xhrLog.push("x1:load=" + x1.status + ":" + x1.responseText + ":" + x1.getResponseHeader("X-Trace"));
+            x1.open("POST", "../api/todo");
+            x1.setRequestHeader("X-Token", "secret");
+            x1.send('{"title":"ship"}');
+
+            const x2 = new XMLHttpRequest();
+            x2.responseType = "json";
+            x2.addEventListener("load", () => xhrLog.push("x2:json=" + x2.response.count));
+            x2.open("GET", "/api/stats");
+            x2.send();
+
+            const x3 = new XMLHttpRequest();
+            x3.onerror = () => xhrLog.push("x3:error=" + x3.status);
+            x3.open("GET", "/api/down");
+            x3.send();
+
+            const x4 = new XMLHttpRequest();
+            x4.onabort = () => xhrLog.push("x4:abort");
+            x4.open("GET", "/api/cancel");
+            x4.send();
+            x4.abort();
+            "#,
+        )
+        .unwrap();
+
+        let pending = host.borrow_mut().drain_fetch_requests();
+        assert_eq!(pending.len(), 4);
+        assert_eq!(pending[0].method, "POST");
+        assert_eq!(pending[0].url, "https://xhr.test/api/todo");
+        assert!(pending[0]
+            .headers
+            .contains(&("x-token".to_string(), "secret".to_string())));
+        assert_eq!(
+            pending[0].body.as_deref(),
+            Some(b"{\"title\":\"ship\"}".as_slice())
+        );
+
+        rt.hooks()
+            .resolve_fetch(
+                pending[0].id,
+                201,
+                "Created",
+                &pending[0].url,
+                &[("X-Trace".to_string(), "t-99".to_string())],
+                b"created".to_vec(),
+            )
+            .unwrap();
+        rt.hooks()
+            .resolve_fetch(
+                pending[1].id,
+                200,
+                "OK",
+                &pending[1].url,
+                &[("Content-Type".to_string(), "application/json".to_string())],
+                br#"{"count":42}"#.to_vec(),
+            )
+            .unwrap();
+        rt.hooks()
+            .reject_fetch(pending[2].id, "connection reset")
+            .unwrap();
+        // Resolving an aborted request must be ignored.
+        rt.hooks()
+            .resolve_fetch(
+                pending[3].id,
+                200,
+                "OK",
+                &pending[3].url,
+                &[],
+                b"late".to_vec(),
+            )
+            .unwrap();
+
+        let log = rt.eval_to_string("xhrLog.join('|')").unwrap();
+        assert!(
+            log.contains("x1:rs=1")
+                && log.contains("x1:rs=2")
+                && log.contains("x1:rs=3")
+                && log.contains("x1:rs=4")
+                && log.contains("x1:load=201:created:t-99"),
+            "unexpected x1 log: {log}"
+        );
+        assert!(log.contains("x2:json=42"), "unexpected x2 log: {log}");
+        assert!(log.contains("x3:error=0"), "unexpected x3 log: {log}");
+        assert!(log.contains("x4:abort"), "unexpected x4 log: {log}");
+    }
 }
