@@ -1,16 +1,56 @@
-//! Unified suite summary counters and machine-readable JSON report format.
+//! Strongly typed suite report models with Serde JSON and composable [`ToMarkdown`] support.
 
+pub mod merge;
 pub mod summarize;
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::infra::fs as xfs;
+use crate::infra::output::{self, Align, MarkdownTable, ToMarkdown};
 use crate::selection::ShardSpec;
+
+/// Typed suite identifier serialized as lowercase in JSON reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SuiteKind {
+    Pw,
+    Wpt,
+}
+
+impl SuiteKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Pw => "PW",
+            Self::Wpt => "WPT",
+        }
+    }
+
+    pub fn primary_label(self) -> &'static str {
+        match self {
+            Self::Pw => "Tests",
+            Self::Wpt => "Files",
+        }
+    }
+
+    pub fn group_heading(self) -> &'static str {
+        match self {
+            Self::Pw => "By Group",
+            Self::Wpt => "By Area",
+        }
+    }
+}
+
+impl fmt::Display for SuiteKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pw => f.write_str("pw"),
+            Self::Wpt => f.write_str("wpt"),
+        }
+    }
+}
 
 /// Outcome counters shared across top-level suite runs, subtests, and logical groups.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +77,27 @@ impl CountSummary {
         self.skipped += rhs.skipped;
         self.other += rhs.other;
     }
+
+    pub fn pass_rate(&self) -> String {
+        let total = self.total();
+        if total == 0 {
+            "-".to_string()
+        } else {
+            format!("{:.1}%", (self.passed as f64 / total as f64) * 100.0)
+        }
+    }
+
+    pub fn table_row(&self, label: impl Into<String>) -> [String; 7] {
+        [
+            label.into(),
+            self.passed.to_string(),
+            self.failed.to_string(),
+            self.timed_out.to_string(),
+            self.skipped.to_string(),
+            self.total().to_string(),
+            self.pass_rate(),
+        ]
+    }
 }
 
 impl fmt::Display for CountSummary {
@@ -53,6 +114,32 @@ impl fmt::Display for CountSummary {
     }
 }
 
+/// Top-level summary Markdown table combining primary and optional subtest counts.
+pub struct OverallTable<'a> {
+    pub primary_label: &'a str,
+    pub summary: &'a CountSummary,
+    pub subtests: Option<&'a CountSummary>,
+}
+
+impl ToMarkdown for OverallTable<'_> {
+    fn to_markdown(&self) -> String {
+        let mut table = MarkdownTable::new(&[
+            ("Metric", Align::Left),
+            ("Passed", Align::Right),
+            ("Failed", Align::Right),
+            ("Timeout", Align::Right),
+            ("Skip", Align::Right),
+            ("Total", Align::Right),
+            ("Pass Rate", Align::Right),
+        ]);
+        table.push_row(self.summary.table_row(self.primary_label));
+        if let Some(sub) = self.subtests {
+            table.push_row(sub.table_row("Subtests"));
+        }
+        table.to_markdown()
+    }
+}
+
 /// Breakdown entry for a logical group inside a suite (e.g. WPT top-level area).
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupReport {
@@ -61,47 +148,149 @@ pub struct GroupReport {
     pub subtests: Option<CountSummary>,
 }
 
+/// Ordered per-group breakdown serialized transparently as a JSON map and rendered as a table.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GroupBreakdown(pub BTreeMap<String, GroupReport>);
+
+impl GroupBreakdown {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn merge_entry(&mut self, name: &str, group: &GroupReport) {
+        let entry = self.0.entry(name.to_string()).or_default();
+        entry.summary.add_assign(&group.summary);
+        if let Some(sub) = &group.subtests {
+            entry
+                .subtests
+                .get_or_insert_with(CountSummary::default)
+                .add_assign(sub);
+        }
+    }
+}
+
+impl ToMarkdown for GroupBreakdown {
+    fn to_markdown(&self) -> String {
+        if self.0.is_empty() {
+            return String::new();
+        }
+
+        let mut entries: Vec<(&String, &GroupReport)> = self.0.iter().collect();
+        entries.sort_by_key(|(name, group)| {
+            let sub_passed = group.subtests.as_ref().map_or(0, |s| s.passed);
+            (
+                Reverse(group.summary.passed),
+                Reverse(sub_passed),
+                name.as_str(),
+            )
+        });
+
+        let has_subtests = entries.iter().any(|(_, g)| g.subtests.is_some());
+        if has_subtests {
+            let mut table = MarkdownTable::new(&[
+                ("Group", Align::Left),
+                ("Pass", Align::Right),
+                ("Total", Align::Right),
+                ("Pass Rate", Align::Right),
+                ("Subtests Pass", Align::Right),
+                ("Subtests Total", Align::Right),
+                ("Subtest Rate", Align::Right),
+            ]);
+            for (name, group) in entries {
+                let sub = group.subtests.as_ref();
+                let s_passed = sub.map_or(0, |s| s.passed);
+                let s_total = sub.map_or(0, CountSummary::total);
+                let s_rate = sub.map_or_else(|| "-".to_string(), CountSummary::pass_rate);
+                table.push_row([
+                    format!("`{name}`"),
+                    group.summary.passed.to_string(),
+                    group.summary.total().to_string(),
+                    group.summary.pass_rate(),
+                    s_passed.to_string(),
+                    s_total.to_string(),
+                    s_rate,
+                ]);
+            }
+            table.to_markdown()
+        } else {
+            let mut table = MarkdownTable::new(&[
+                ("Group", Align::Left),
+                ("Passed", Align::Right),
+                ("Failed", Align::Right),
+                ("Timeout", Align::Right),
+                ("Skip", Align::Right),
+                ("Total", Align::Right),
+                ("Pass Rate", Align::Right),
+            ]);
+            for (name, group) in entries {
+                table.push_row(group.summary.table_row(format!("`{name}`")));
+            }
+            table.to_markdown()
+        }
+    }
+}
+
 /// Suite-agnostic JSON report emitted by `--json-out` across all runners (`pw`, `wpt`, ...).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SuiteReport {
-    pub suite: String,
+    pub suite: SuiteKind,
     pub shard: Option<ShardSpec>,
     pub jobs: usize,
     pub duration_ms: u64,
     pub summary: CountSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtests: Option<CountSummary>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub groups: BTreeMap<String, GroupReport>,
+    #[serde(default, skip_serializing_if = "GroupBreakdown::is_empty")]
+    pub groups: GroupBreakdown,
 }
 
-/// Read and deserialize a [`SuiteReport`] from `path`.
-pub fn read_json(path: &Path) -> Result<SuiteReport, String> {
-    let raw =
-        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    serde_json::from_str(&raw)
-        .map_err(|e| format!("invalid suite report JSON in {}: {e}", path.display()))
-}
-
-/// Serialize `report` as pretty-printed JSON and write it to `path`.
-pub fn write_json(path: &Path, report: &SuiteReport) -> Result<(), String> {
-    let label = format!("{} report", report.suite);
-    write_pretty_json(path, report, &label)
-}
-
-pub(crate) fn write_pretty_json<T: Serialize>(
-    path: &Path,
-    value: &T,
-    label: &str,
-) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            xfs::ensure_dir(parent)?;
+impl ToMarkdown for SuiteReport {
+    fn to_markdown(&self) -> String {
+        let shard_note = self
+            .shard
+            .map(|s| format!("**Shard:** {s} | "))
+            .unwrap_or_default();
+        let meta = format!(
+            "- {shard_note}**Jobs:** {} | **Duration:** {}",
+            self.jobs,
+            format_duration(self.duration_ms)
+        );
+        let overall = OverallTable {
+            primary_label: self.suite.primary_label(),
+            summary: &self.summary,
+            subtests: self.subtests.as_ref(),
         }
+        .to_markdown();
+        let groups_section = if self.groups.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "### {}\n\n{}",
+                self.suite.group_heading(),
+                self.groups.to_markdown()
+            )
+        };
+        output::join_sections([
+            format!("## {} Summary", self.suite.title()),
+            meta,
+            overall,
+            groups_section,
+        ])
     }
-    let json = serde_json::to_string_pretty(value)
-        .map_err(|e| format!("failed to serialize {label} JSON: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("failed to write {}: {e}", path.display()))
+}
+
+pub(crate) fn format_duration(duration_ms: u64) -> String {
+    let total_tenths = duration_ms.saturating_add(50) / 100;
+    let mins = total_tenths / 600;
+    let rem_tenths = total_tenths % 600;
+    let whole_secs = rem_tenths / 10;
+    let frac = rem_tenths % 10;
+    if mins == 0 {
+        format!("{whole_secs}.{frac}s")
+    } else {
+        format!("{mins}m {whole_secs:02}.{frac}s")
+    }
 }
 
 #[cfg(test)]
@@ -109,9 +298,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn suite_kind_serializes_as_lowercase_and_round_trips() {
+        let pw_json = serde_json::to_string(&SuiteKind::Pw).unwrap();
+        let wpt_json = serde_json::to_string(&SuiteKind::Wpt).unwrap();
+        assert_eq!(pw_json, "\"pw\"");
+        assert_eq!(wpt_json, "\"wpt\"");
+        assert_eq!(
+            serde_json::from_str::<SuiteKind>(&pw_json).unwrap(),
+            SuiteKind::Pw
+        );
+        assert_eq!(
+            serde_json::from_str::<SuiteKind>(&wpt_json).unwrap(),
+            SuiteKind::Wpt
+        );
+    }
+
+    #[test]
     fn suite_report_omits_optional_sections_when_empty() {
         let report = SuiteReport {
-            suite: "pw".to_string(),
+            suite: SuiteKind::Pw,
             shard: Some(ShardSpec { index: 1, total: 4 }),
             jobs: 4,
             duration_ms: 1500,
@@ -123,15 +328,21 @@ mod tests {
                 other: 0,
             },
             subtests: None,
-            groups: BTreeMap::new(),
+            groups: GroupBreakdown::default(),
         };
 
         let json = serde_json::to_string(&report).unwrap();
+        assert!(json.contains("\"suite\":\"pw\""));
         assert!(!json.contains("\"subtests\""));
         assert!(!json.contains("\"groups\""));
 
         let parsed: SuiteReport = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, report);
+
+        let md = report.to_markdown();
+        assert!(md.contains("## PW Summary"));
+        assert!(md.contains("**Shard:** 1/4"));
+        assert!(md.contains("| Tests | 10 | 2 | 1 | 3 | 16 | 62.5% |"));
     }
 
     #[test]
@@ -152,9 +363,61 @@ mod tests {
         };
         summary.add_assign(&extra);
         assert_eq!(summary.total(), 14);
+        assert_eq!(summary.pass_rate(), "50.0%");
         assert_eq!(
             summary.to_string(),
             "PASS=7 FAIL=3 TIMEOUT=1 SKIP=2 (total 14)"
         );
+    }
+
+    #[test]
+    fn group_breakdown_sorts_by_passed_and_renders_with_or_without_subtests() {
+        let mut without_sub = GroupBreakdown::default();
+        without_sub.merge_entry(
+            "alpha",
+            &GroupReport {
+                summary: CountSummary {
+                    passed: 1,
+                    failed: 2,
+                    ..Default::default()
+                },
+                subtests: None,
+            },
+        );
+        without_sub.merge_entry(
+            "beta",
+            &GroupReport {
+                summary: CountSummary {
+                    passed: 5,
+                    failed: 0,
+                    ..Default::default()
+                },
+                subtests: None,
+            },
+        );
+        let md_no_sub = without_sub.to_markdown();
+        let beta_pos = md_no_sub.find("`beta`").unwrap();
+        let alpha_pos = md_no_sub.find("`alpha`").unwrap();
+        assert!(beta_pos < alpha_pos);
+        assert!(md_no_sub.contains("| `beta` | 5 | 0 | 0 | 0 | 5 | 100.0% |"));
+
+        let mut with_sub = GroupBreakdown::default();
+        with_sub.merge_entry(
+            "dom",
+            &GroupReport {
+                summary: CountSummary {
+                    passed: 2,
+                    failed: 1,
+                    ..Default::default()
+                },
+                subtests: Some(CountSummary {
+                    passed: 10,
+                    failed: 2,
+                    ..Default::default()
+                }),
+            },
+        );
+        let md_sub = with_sub.to_markdown();
+        assert!(md_sub.contains("| `dom` | 2 | 3 | 66.7% | 10 | 12 | 83.3% |"));
     }
 }

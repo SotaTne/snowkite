@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use crate::cli::WptArgs;
 use crate::config::SuiteConfig;
-use crate::report::{self, CountSummary, GroupReport, SuiteReport};
+use crate::infra::output::JsonFile;
+use crate::report::{CountSummary, GroupBreakdown, GroupReport, SuiteKind, SuiteReport};
 use crate::selection::{self, ShardSpec};
 
 use self::harness::FileOutcome;
@@ -115,7 +116,7 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
     }
 
     if let Some(out_path) = args.common.json_out {
-        report::write_json(&out_path, &report)?;
+        JsonFile::new(out_path).write(&report)?;
     }
 
     Ok(
@@ -194,13 +195,13 @@ fn aggregate_outcomes(
     }
 
     SuiteReport {
-        suite: "wpt".to_string(),
+        suite: SuiteKind::Wpt,
         shard,
         jobs,
         duration_ms,
         summary,
         subtests: Some(subtests),
-        groups,
+        groups: GroupBreakdown(groups),
     }
 }
 
@@ -241,8 +242,8 @@ mod tests {
         assert_eq!(sub.failed, 3);
         assert_eq!(sub.total(), 7);
 
-        assert_eq!(report.groups["dom"].summary.passed, 1);
-        assert_eq!(report.groups["dom"].summary.failed, 1);
-        assert_eq!(report.groups["xhr"].summary.timed_out, 1);
+        assert_eq!(report.groups.0["dom"].summary.passed, 1);
+        assert_eq!(report.groups.0["dom"].summary.failed, 1);
+        assert_eq!(report.groups.0["xhr"].summary.timed_out, 1);
     }
 }
