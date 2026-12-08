@@ -7,7 +7,7 @@ use std::rc::Rc;
 use kitesurf_core::DomHandle;
 
 use crate::bridge;
-use crate::dom_shim::{DomShimOptions, BOOTSTRAP_HOOK};
+use crate::dom_shim::{InitialPageState, BOOTSTRAP_HOOK};
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::host_callbacks::HostCallbacksHandle;
 use crate::host_contract::conv::{FromHookReturn, ToHookArgs};
@@ -78,11 +78,11 @@ impl JsRuntime {
     }
 
     /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
-    /// Startup Snapshot with explicit [`DomShimOptions`] and a caller-supplied
+    /// Startup Snapshot with explicit [`InitialPageState`] and a caller-supplied
     /// [`HostCallbacksHandle`].
     pub fn with_dom_shim(
         dom: DomHandle,
-        initial_page_state: &DomShimOptions,
+        initial_page_state: &InitialPageState,
         host: HostCallbacksHandle,
     ) -> Result<Self, EvalError> {
         let params = v8::CreateParams::default()

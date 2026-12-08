@@ -8,7 +8,7 @@ use crate::value::JsValue;
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
 /// by the isolate's type-safe `Rc<DomHandle>` slot.
 ///
-/// For `dom-shim` runtimes, this object is passed directly to `buildDocument(core, opts)`
+/// For `dom-shim` runtimes, this object is passed as `core` to `bootstrapDom(core, initialPageState)`
 /// and is never attached to `globalThis`.
 pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
     let core_obj = v8::Object::new(scope);
@@ -882,7 +882,7 @@ fn cb_apply_ops(
 #[cfg(test)]
 mod tests {
     use crate::host_callbacks::test_host;
-    use crate::{DomHandle, DomShimOptions, JsRuntime};
+    use crate::{DomHandle, InitialPageState, JsRuntime};
 
     #[test]
     fn bridge_reads_and_mutates_kitesurf_dom() {
@@ -956,8 +956,8 @@ mod tests {
             r#"<html><body><div id="host">old</div></body></html>"#,
             "https://example.com/",
         );
-        let opts = DomShimOptions::for_url(dom.base_url());
-        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
+        let initial_page_state = InitialPageState::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &initial_page_state, test_host()).unwrap();
 
         let out = rt
             .eval_to_string(

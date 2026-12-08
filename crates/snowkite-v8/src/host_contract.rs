@@ -106,14 +106,14 @@ mod tests {
 
     use super::*;
     use crate::host_callbacks::test_host;
-    use crate::{DomHandle, DomShimOptions, JsRuntime};
+    use crate::{DomHandle, InitialPageState, JsRuntime};
 
     #[test]
     fn dom_shim_runtime_hooks_match_rust_contract_exactly() {
         let dom = DomHandle::new("<html><body></body></html>", "https://contract.test/");
-        let opts = DomShimOptions::for_url(dom.base_url());
-        let mut rt =
-            JsRuntime::with_dom_shim(dom, &opts, test_host()).expect("bootstrap should succeed");
+        let initial_page_state = InitialPageState::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &initial_page_state, test_host())
+            .expect("bootstrap should succeed");
 
         let entries = rt.runtime_hook_entries();
         for (name, is_fn) in &entries {

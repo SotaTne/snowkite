@@ -13,14 +13,14 @@ pub(crate) const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
 /// Initial page state passed to `bootstrapDom(core, initialPageState)` (`InitialPageState` in
 /// `js/dom-shim-bundle/src/globals.ts`).
 #[derive(Debug, Clone, Default)]
-pub struct DomShimOptions {
+pub struct InitialPageState {
     pub page_url: String,
     pub initial_cookie_string: String,
     pub initial_local_storage: Vec<(String, String)>,
     pub initial_session_storage: Vec<(String, String)>,
 }
 
-impl DomShimOptions {
+impl InitialPageState {
     pub fn for_url(page_url: impl Into<String>) -> Self {
         Self {
             page_url: page_url.into(),
@@ -78,7 +78,7 @@ impl PageLifecycleEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::DomShimOptions;
+    use super::InitialPageState;
     use crate::host_callbacks::test_host;
     use crate::{DomHandle, JsRuntime};
 
@@ -88,8 +88,8 @@ mod tests {
             r#"<!doctype html><html><head><title>Snowkite DOM</title></head><body><div id="app" class="root"><p class="item">One</p></div></body></html>"#,
             "https://snowkite.example/demo",
         );
-        let opts = DomShimOptions::for_url(dom.base_url());
-        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host())
+        let initial_page_state = InitialPageState::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &initial_page_state, test_host())
             .expect("with_dom_shim should succeed");
 
         // Internal bootstrap hooks must not leak to page scripts.
@@ -151,8 +151,8 @@ mod tests {
             "<html><body></body></html>",
             "https://app.example:8443/path/page.html?q=1#sec",
         );
-        let opts = DomShimOptions::for_url(dom.base_url());
-        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
+        let initial_page_state = InitialPageState::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &initial_page_state, test_host()).unwrap();
 
         let out = rt
             .eval_to_string(
@@ -191,8 +191,8 @@ mod tests {
     #[test]
     fn dom_shim_global_event_target_shares_window_listeners() {
         let dom = DomHandle::new("<html><body></body></html>", "https://events.example/");
-        let opts = DomShimOptions::for_url(dom.base_url());
-        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
+        let initial_page_state = InitialPageState::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &initial_page_state, test_host()).unwrap();
 
         let out = rt
             .eval_to_string(
@@ -225,8 +225,8 @@ mod tests {
             r#"<!DOCTYPE html><html><head><title>Ser</title></head><body><div id="x">a &amp; b</div></body></html>"#,
             "https://xml.example/",
         );
-        let opts = DomShimOptions::for_url(dom.base_url());
-        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
+        let initial_page_state = InitialPageState::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &initial_page_state, test_host()).unwrap();
 
         let out = rt
             .eval_to_string(
@@ -264,8 +264,8 @@ mod tests {
     #[test]
     fn dom_shim_match_media_evaluates_queries_via_stylo() {
         let dom = DomHandle::new("<html><body></body></html>", "https://media.example/");
-        let opts = DomShimOptions::for_url(dom.base_url());
-        let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
+        let initial_page_state = InitialPageState::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &initial_page_state, test_host()).unwrap();
 
         let out = rt
             .eval_to_string(
