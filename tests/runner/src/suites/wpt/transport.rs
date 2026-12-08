@@ -13,10 +13,7 @@ use std::sync::{Arc, RwLock};
 
 use snowkite_io::{HttpError, HttpRequest, HttpResponse, HttpTransport, StatusCode};
 
-// The runner receives results from the harness completion callback. The HTML
-// result table can create thousands of DOM nodes per test file.
-const DISABLE_HARNESS_OUTPUT: &[u8] =
-    b"\nif (typeof globalThis.setup === 'function') globalThis.setup({ output: false });\n";
+use super::harness::DISABLE_HARNESS_OUTPUT;
 
 /// Thread-safe cache shared across all WPT worker threads for a single run.
 pub type WptResourceCache = Arc<RwLock<HashMap<String, HttpResponse>>>;
