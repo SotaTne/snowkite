@@ -9,7 +9,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 /// 1-indexed shard selector (`INDEX/TOTAL`, e.g. `1/8`) shared across `pw` and `wpt`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShardSpec {
     pub index: usize,
     pub total: usize,

@@ -5,7 +5,7 @@ use std::process::ExitStatus;
 
 use tokio::process::Command as AsyncCommand;
 
-use crate::actions::process::run_checked;
+use crate::infra::process::run_checked;
 
 /// Run `npm ci` in `cwd`.
 pub fn npm_ci(log_tag: &str, cwd: &Path) -> Result<(), String> {
