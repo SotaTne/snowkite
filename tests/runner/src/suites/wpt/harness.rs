@@ -31,11 +31,23 @@ pub const WPT_INIT_HOOK_JS: &str = r#"(() => {
   };
 })()"#;
 
-/// Dispatches `DOMContentLoaded` and `load`, then immediately returns the serialized
-/// result JSON if `testharness.js` already completed synchronously (avoiding two extra
-/// V8 round-trips on synchronous tests). Returns an empty string when async work remains.
+/// Sentinel returned by [`WPT_DISPATCH_AND_MAYBE_SCRAPE_JS`] when `testharness.js`
+/// did not attach (e.g. CSS reftests), allowing the executor to skip the event loop.
+pub const NO_HARNESS_SENTINEL: &str = "__SNOWKITE_NO_HARNESS__";
+
+/// Lightweight predicate evaluated each event-loop turn to exit as soon as
+/// `testharness.js` invokes its completion callback.
+pub const HARNESS_DONE_CHECK_JS: &str = r#"globalThis.__snowkite_wpt_result ? "1" : "0""#;
+
+/// Dispatches `DOMContentLoaded` and `load`, then immediately returns:
+/// - serialized result JSON if `testharness.js` completed synchronously,
+/// - [`NO_HARNESS_SENTINEL`] if `testharness.js` never attached, or
+/// - an empty string when async work remains.
 pub const WPT_DISPATCH_AND_MAYBE_SCRAPE_JS: &str = r#"(() => {
   globalThis.__snowkite_wpt_attach?.();
+  if (!globalThis.__snowkite_wpt_hooked) {
+    return "__SNOWKITE_NO_HARNESS__";
+  }
   try {
     if (typeof document !== "undefined" && typeof Event === "function") {
       document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
