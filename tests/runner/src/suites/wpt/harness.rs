@@ -1,6 +1,10 @@
-//! WPT `testharness.js` completion hook scripts and outcome classification.
+//! WPT `testharness.js` configuration, completion hooks, and outcome classification.
 
 use serde::Deserialize;
+
+/// Disable the HTML result table while collecting results through the completion callback.
+pub(super) const DISABLE_HARNESS_OUTPUT: &[u8] =
+    b"\nif (typeof globalThis.setup === 'function') globalThis.setup({ output: false });\n";
 
 pub const WPT_INIT_HOOK_JS: &str = r#"(() => {
   globalThis.__snowkite_wpt_result = null;

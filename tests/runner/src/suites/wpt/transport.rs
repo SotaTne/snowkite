@@ -4,14 +4,16 @@
 //! which would otherwise serve `/resources/testharness.js` (~160KB) and
 //! `/resources/testharnessreport.js` redundantly thousands of times. Wrapping
 //! `ReqwestTransport` at the test-runner boundary eliminates those round-trips
-//! and relieves `wpt serve` contention without altering browser HTTP semantics.
+//! and configures the harness report for headless result collection.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
-use snowkite_io::{HttpError, HttpRequest, HttpResponse, HttpTransport};
+use snowkite_io::{HttpError, HttpRequest, HttpResponse, HttpTransport, StatusCode};
+
+use super::harness::DISABLE_HARNESS_OUTPUT;
 
 /// Thread-safe cache shared across all WPT worker threads for a single run.
 pub type WptResourceCache = Arc<RwLock<HashMap<String, HttpResponse>>>;
@@ -65,11 +67,19 @@ impl<T: HttpTransport> HttpTransport for CachingWptTransport<T> {
             }
         }
 
+        let is_harness_report = request.url.path() == "/resources/testharnessreport.js";
         let cache = Arc::clone(&self.cache);
         let fut = self.inner.send(request);
         Box::pin(async move {
-            let resp = fut.await?;
+            let mut resp = fut.await?;
             if resp.is_success() && resp.set_cookies.is_empty() {
+                if is_harness_report && resp.status == StatusCode::OK {
+                    resp.body.extend_from_slice(DISABLE_HARNESS_OUTPUT);
+                    resp.headers.retain(|(name, _)| {
+                        !name.eq_ignore_ascii_case("content-length")
+                            && !name.eq_ignore_ascii_case("etag")
+                    });
+                }
                 if let Ok(mut guard) = cache.write() {
                     guard.insert(key, resp.clone());
                 }
@@ -84,7 +94,6 @@ mod tests {
     use std::future::{ready, Ready};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use snowkite_io::StatusCode;
     use url::Url;
 
     use super::*;
@@ -142,6 +151,26 @@ mod tests {
         let r2 = t2.send(HttpRequest::get(url, None)).await.unwrap();
 
         assert_eq!(r1, r2);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn disables_html_output_in_the_cached_harness_report() {
+        let (mock, calls) = CountingTransport::new(false);
+        let transport = CachingWptTransport::new(mock, new_resource_cache());
+        let report = Url::parse("http://localhost:8000/resources/testharnessreport.js").unwrap();
+        let first = transport
+            .send(HttpRequest::get(report.clone(), None))
+            .await
+            .unwrap();
+        let cached = transport
+            .send(HttpRequest::get(report, None))
+            .await
+            .unwrap();
+
+        assert!(first.body.starts_with(b"/* testharness */"));
+        assert!(first.body.ends_with(DISABLE_HARNESS_OUTPUT));
+        assert_eq!(first, cached);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
