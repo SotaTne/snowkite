@@ -27,9 +27,15 @@ async fn main() -> ExitCode {
 }
 
 async fn dispatch(cli: Cli) -> Result<ExitCode, String> {
-    let cfg = SuiteConfig::load()?;
     match cli.command {
-        Command::Pw(args) => suites::pw::run(&cfg, args).await,
-        Command::Wpt(args) => suites::wpt::run(&cfg, args).await,
+        Command::Pw(args) => {
+            let cfg = SuiteConfig::load()?;
+            suites::pw::run(&cfg, args).await
+        }
+        Command::Wpt(args) => {
+            let cfg = SuiteConfig::load()?;
+            suites::wpt::run(&cfg, args).await
+        }
+        Command::Summarize(args) => report::summarize::run(args),
     }
 }

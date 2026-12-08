@@ -1,5 +1,7 @@
 //! Unified suite summary counters and machine-readable JSON report format.
 
+pub mod summarize;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -26,6 +28,14 @@ pub struct CountSummary {
 impl CountSummary {
     pub fn total(&self) -> usize {
         self.passed + self.failed + self.timed_out + self.skipped + self.other
+    }
+
+    pub fn add_assign(&mut self, rhs: &Self) {
+        self.passed += rhs.passed;
+        self.failed += rhs.failed;
+        self.timed_out += rhs.timed_out;
+        self.skipped += rhs.skipped;
+        self.other += rhs.other;
     }
 }
 
@@ -65,15 +75,32 @@ pub struct SuiteReport {
     pub groups: BTreeMap<String, GroupReport>,
 }
 
+/// Read and deserialize a [`SuiteReport`] from `path`.
+pub fn read_json(path: &Path) -> Result<SuiteReport, String> {
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid suite report JSON in {}: {e}", path.display()))
+}
+
 /// Serialize `report` as pretty-printed JSON and write it to `path`.
 pub fn write_json(path: &Path, report: &SuiteReport) -> Result<(), String> {
+    let label = format!("{} report", report.suite);
+    write_pretty_json(path, report, &label)
+}
+
+pub(crate) fn write_pretty_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+    label: &str,
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             xfs::ensure_dir(parent)?;
         }
     }
-    let json = serde_json::to_string_pretty(report)
-        .map_err(|e| format!("failed to serialize {} report JSON: {e}", report.suite))?;
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|e| format!("failed to serialize {label} JSON: {e}"))?;
     fs::write(path, json).map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
@@ -108,14 +135,22 @@ mod tests {
     }
 
     #[test]
-    fn count_summary_computes_total_and_formats() {
-        let summary = CountSummary {
-            passed: 7,
-            failed: 3,
-            timed_out: 1,
+    fn count_summary_accumulates_computes_total_and_formats() {
+        let mut summary = CountSummary {
+            passed: 3,
+            failed: 1,
+            timed_out: 0,
             skipped: 2,
+            other: 0,
+        };
+        let extra = CountSummary {
+            passed: 4,
+            failed: 2,
+            timed_out: 1,
+            skipped: 0,
             other: 1,
         };
+        summary.add_assign(&extra);
         assert_eq!(summary.total(), 14);
         assert_eq!(
             summary.to_string(),
