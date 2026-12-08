@@ -54,6 +54,9 @@ to start with.
   diff / patch series.
 - Released as a single binary.
 
+See the [developer architecture guide (Japanese)](docs/architecture.md) for the
+directory layout and the role of each crate and package.
+
 ## Goals / Non-goals
 
 **Goals**
