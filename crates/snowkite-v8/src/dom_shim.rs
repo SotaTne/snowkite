@@ -262,6 +262,49 @@ mod tests {
     }
 
     #[test]
+    fn dom_shim_computed_style_reuses_stylo_values() {
+        let dom = DomHandle::new(
+            r#"<!DOCTYPE html><style>
+                #target { color: red; width: 80px; padding: 2px; --accent: blue; }
+                #target::before { content: "badge"; }
+                #target::selection { color: blue; }
+            </style><div id="target"></div>"#,
+            "https://style.example/",
+        );
+        let initial_page_state = InitialPageState::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &initial_page_state, test_host()).unwrap();
+
+        let out = rt
+            .eval_to_string(
+                r#"
+                const target = document.getElementById("target");
+                const style = getComputedStyle(target);
+                const before = [
+                    getComputedStyle === window.getComputedStyle,
+                    style.color,
+                    style.width,
+                    style.getPropertyValue("--accent"),
+                    style.getPropertyValue("padding"),
+                    style.length > 0 && style[0] === style.item(0),
+                    window.getComputedStyle(target, "::before").content,
+                    getComputedStyle(target, "::after").color,
+                    getComputedStyle(target, "::selection").color,
+                ];
+                let writeError;
+                try { style.setProperty("color", "blue"); } catch (error) { writeError = error.name; }
+                target.setAttribute("style", "color: green");
+                [...before, writeError, style.color].join("|");
+                "#,
+            )
+            .unwrap();
+
+        assert_eq!(
+            out,
+            r#"true|rgb(255, 0, 0)|80px|blue|2px|true|"badge"|rgb(255, 0, 0)|rgb(0, 0, 255)|NoModificationAllowedError|rgb(0, 128, 0)"#
+        );
+    }
+
+    #[test]
     fn dom_shim_match_media_evaluates_queries_via_stylo() {
         let dom = DomHandle::new("<html><body></body></html>", "https://media.example/");
         let initial_page_state = InitialPageState::for_url(dom.base_url());

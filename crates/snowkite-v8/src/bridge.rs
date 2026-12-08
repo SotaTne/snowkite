@@ -84,10 +84,25 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "assignedNodesOf", cb_assigned_nodes_of);
     bind_fn(scope, core_obj, "detachedRoots", cb_detached_roots);
 
-    // Layout, resource, timer, & fetch hooks
+    // Style & layout
     bind_fn(scope, core_obj, "layoutMode", cb_layout_mode);
     bind_fn(scope, core_obj, "viewportSize", cb_viewport_size);
     bind_fn(scope, core_obj, "matchMedia", cb_match_media);
+    bind_fn(scope, core_obj, "computedStyle", cb_computed_style);
+    bind_fn(
+        scope,
+        core_obj,
+        "computedStyleValue",
+        cb_computed_style_value,
+    );
+    bind_fn(
+        scope,
+        core_obj,
+        "getInlinePropertyValue",
+        cb_get_inline_property_value,
+    );
+
+    // Resource, timer, & fetch hooks
     bind_fn(
         scope,
         core_obj,
@@ -850,6 +865,51 @@ fn cb_match_media(
     let dom = dom_from_scope(scope);
     let query = arg_string(scope, &args, 0);
     rv.set_bool(dom.match_media(&query));
+}
+
+fn cb_computed_style(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    let pseudo = v8::Local::<v8::String>::try_from(args.get(1))
+        .ok()
+        .map(|pseudo| pseudo.to_rust_string_lossy(scope));
+    set_json_result(
+        scope,
+        &mut rv,
+        dom.computed_style_json(node_id, pseudo.as_deref()),
+    );
+}
+
+fn cb_computed_style_value(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let dom = dom_from_scope(scope);
+    let node_id = arg_u32(scope, &args, 0);
+    let property = arg_string(scope, &args, 1);
+    match dom.computed_style_value(node_id, &property) {
+        Some(value) => set_string(scope, &mut rv, &value),
+        None => rv.set_null(),
+    }
+}
+
+fn cb_get_inline_property_value(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let css = arg_string(scope, &args, 0);
+    let property = arg_string(scope, &args, 1);
+    set_string(
+        scope,
+        &mut rv,
+        &kitesurf_core::get_inline_property_value(&css, &property),
+    );
 }
 
 fn cb_pump_resource_messages(

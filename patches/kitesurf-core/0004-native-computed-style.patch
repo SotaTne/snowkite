@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Snowkite <snowkite@local>
+Date: Tue, 8 Dec 2026 20:30:00 +0000
+Subject: [PATCH] Expose computed style to native hosts
+
+diff --git a/src/style/computed.rs b/src/style/computed.rs
+--- a/src/style/computed.rs
++++ b/src/style/computed.rs
+@@ -363,18 +363,27 @@
+ impl DomHandle {
+     #[wasm_bindgen(js_name = "computedStylePseudo")]
+     pub fn computed_style_pseudo(&self, node_id: u32, pseudo: &str) -> Result<JsValue, JsError> {
++        match self.computed_pseudo_props(node_id, pseudo) {
++            Some(props) => {
++                serde_wasm_bindgen::to_value(&props).map_err(|e| JsError::new(&e.to_string()))
++            }
++            None => Ok(JsValue::NULL),
++        }
++    }
++
++    pub(crate) fn computed_pseudo_props(
++        &self,
++        node_id: u32,
++        pseudo: &str,
++    ) -> Option<Vec<CdpComputedProp>> {
+         use ::style::selector_parser::PseudoElement as P;
+         use ::style::stylist::RuleInclusion;
+         if self.layout_mode.get() == LayoutMode::Off {
+-            return serde_wasm_bindgen::to_value(&Vec::<CdpComputedProp>::new())
+-                .map_err(|e| JsError::new(&e.to_string()));
++            return Some(Vec::new());
+         }
+         self.ensure_layout();
+         let internal_id = self.resolve_node_id(node_id);
+-        let doc = match self.doc.try_borrow() {
+-            Ok(d) => d,
+-            Err(_) => return Ok(JsValue::NULL),
+-        };
++        let doc = self.doc.try_borrow().ok()?;
+         let normalized = pseudo.trim().trim_start_matches(':').to_ascii_lowercase();
+         let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+             let Some(node) = internal_id.and_then(|id| doc.get_node(id)) else {
+@@ -391,33 +400,39 @@
+                 "marker" => P::Marker,
+                 _ => return Vec::new(),
+             };
+-            let use_eager =
+-                pseudo_enum.is_eager() && !pseudo_enum.is_lazy_painted_highlight_pseudo();
+-            let lazy = || {
+-                let guard = doc.guard().read();
+-                let guards = ::style::shared_lock::StylesheetGuards::same(&guard);
+-                doc.stylist.lazily_compute_pseudo_element_style(
+-                    &guards,
+-                    blitz_dom::BlitzNode(node),
+-                    &pseudo_enum,
+-                    RuleInclusion::All,
+-                    &primary,
+-                    false,
+-                    None,
+-                )
+-            };
+-            let stored = if use_eager {
++            let stored = if pseudo_enum.is_eager() {
+                 node.stylo_element_data()
+                     .get()
+                     .and_then(|d| d.styles.pseudos.get(&pseudo_enum).cloned())
+             } else {
+                 None
+             };
+-            let styles = if use_eager {
+-                stored.or_else(lazy)
+-            } else {
+-                lazy()
+-            };
++            let styles = stored.or_else(|| {
++                let guard = doc.guard().read();
++                let guards = ::style::shared_lock::StylesheetGuards::same(&guard);
++                let element = blitz_dom::BlitzNode(node);
++                if pseudo_enum.is_eager() {
++                    // A pseudo without a stored style still has an inherited default.
++                    // Stylo's lazy selector matching is only valid for lazy pseudos.
++                    Some(doc.stylist.compute_pseudo_element_style_with_inputs(
++                        Default::default(),
++                        &pseudo_enum,
++                        &guards,
++                        Some(&primary),
++                        Some(element),
++                    ))
++                } else {
++                    doc.stylist.lazily_compute_pseudo_element_style(
++                        &guards,
++                        element,
++                        &pseudo_enum,
++                        RuleInclusion::All,
++                        &primary,
++                        false,
++                        None,
++                    )
++                }
++            });
+             let Some(styles) = styles else {
+                 return Vec::new();
+             };
+@@ -458,13 +473,7 @@
+             }
+             out
+         }));
+-        match result {
+-            Ok(props) => {
+-                serde_wasm_bindgen::to_value(&props).map_err(|e| JsError::new(&e.to_string()))
+-            }
+-            Err(_) => serde_wasm_bindgen::to_value(&Vec::<CdpComputedProp>::new())
+-                .map_err(|e| JsError::new(&e.to_string())),
+-        }
++        Some(result.unwrap_or_default())
+     }
+
+     #[wasm_bindgen(js_name = "computedStyle")]
+diff --git a/src/native_api.rs b/src/native_api.rs
+--- a/src/native_api.rs
++++ b/src/native_api.rs
+@@ -20,6 +20,21 @@
+ use crate::DomHandle;
+
+ impl DomHandle {
++    pub fn computed_style_json(
++        &self,
++        node_id: u32,
++        pseudo: Option<&str>,
++    ) -> Result<Option<String>, String> {
++        let props = match pseudo {
++            Some(pseudo) => self.computed_pseudo_props(node_id, pseudo),
++            None => self.computed_props(node_id),
++        };
++        props
++            .map(|props| serde_json::to_string(&props))
++            .transpose()
++            .map_err(|e| e.to_string())
++    }
++
+     pub fn node_info_json(&self, node_id: u32) -> Result<Option<String>, String> {
+         let internal_id = self
+             .resolve_node_id(node_id)
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -52,5 +52,7 @@
+ mod native_api;
+ #[cfg(feature = "native-host")]
+ pub use dom::scan::DocScanner;
++#[cfg(feature = "native-host")]
++pub use style::cssom::ks_get_property_value as get_inline_property_value;
+
+ type HandleMap<K, V> = rustc_hash::FxHashMap<K, V>;
