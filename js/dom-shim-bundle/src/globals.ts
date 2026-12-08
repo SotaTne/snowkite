@@ -7,6 +7,13 @@ export interface InitialPageState {
   initialSessionStorage?: ReadonlyArray<readonly [string, string]>;
 }
 
+interface ComputedStyleProperty {
+  name: string;
+  value: string;
+  computed?: string;
+  unresolved?: string;
+}
+
 /** Private Rust host callbacks injected into `bootstrapDom` (never exposed on `globalThis`). */
 export interface HostCore {
   scheduleTimer: (delayMs: number, repeat: boolean) => number;
@@ -19,6 +26,9 @@ export interface HostCore {
   ) => number;
   consoleCall?: (kind: string, ...args: unknown[]) => void;
   matchMedia?: (query: string) => boolean;
+  computedStyle: (id: number, pseudo?: string) => ComputedStyleProperty[] | null;
+  computedStyleValue: (id: number, name: string) => string | null;
+  getInlinePropertyValue: (css: string, name: string) => string;
   [key: string]: unknown;
 }
 

@@ -189,6 +189,7 @@ function createConsole(core: BootstrapContext["core"]): Record<string, unknown> 
 export function installWindowGlobals(ctx: BootstrapContext): void {
   const { global, core, initialPageState } = ctx;
   const doc = global.document as Record<string, unknown> | undefined;
+  const win = global.window as Record<string, unknown> | undefined;
   const existingDocLocation =
     doc && typeof doc.location === "object" && doc.location !== null ? doc.location : null;
   const location = existingDocLocation ?? createLocation(initialPageState.pageUrl);
@@ -205,12 +206,14 @@ export function installWindowGlobals(ctx: BootstrapContext): void {
     atob: createAtob(global),
     btoa: createBtoa(global),
   };
+  if (typeof win?.getComputedStyle === "function") {
+    entries.getComputedStyle = win.getComputedStyle;
+  }
 
   defineGlobals(global, entries, {
     enumerable: (key) => key === "self" || key === "location" || key === "navigator",
   });
 
-  const win = global.window as Record<string, unknown> | undefined;
   if (win && typeof win === "object" && win !== global) {
     const eventTargetEntries: Record<string, unknown> = {};
     for (const method of ["addEventListener", "removeEventListener", "dispatchEvent"] as const) {
