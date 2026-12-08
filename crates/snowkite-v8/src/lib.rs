@@ -10,7 +10,7 @@ mod snapshot;
 mod snapshot_gate;
 mod value;
 
-pub use dom_shim::{DomShimOptions, JsStorageOp, PageLifecycleEvent};
+pub use dom_shim::{InitialPageState, JsStorageOp, PageLifecycleEvent};
 pub use error::EvalError;
 pub use host_callbacks::{HostCallbacks, HostCallbacksHandle};
 pub use host_contract::RuntimeHooks;

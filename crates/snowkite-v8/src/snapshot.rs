@@ -87,7 +87,7 @@ pub fn create_js_snapshot(bootstrap_js: &str) -> Result<Vec<u8>, EvalError> {
 mod tests {
     use super::*;
     use crate::host_callbacks::test_host;
-    use crate::{DomHandle, DomShimOptions, JsRuntime};
+    use crate::{DomHandle, InitialPageState, JsRuntime};
 
     #[test]
     fn startup_snapshot_boots_pure_js_and_binds_dom_bridge() {
@@ -163,8 +163,9 @@ mod tests {
                     ),
                     "https://dom.test/",
                 );
-                let opts = DomShimOptions::for_url(dom.base_url());
-                let mut rt = JsRuntime::with_dom_shim(dom, &opts, test_host()).unwrap();
+                let initial_page_state = InitialPageState::for_url(dom.base_url());
+                let mut rt =
+                    JsRuntime::with_dom_shim(dom, &initial_page_state, test_host()).unwrap();
                 assert_eq!(
                     rt.eval_to_string("document.title").unwrap(),
                     format!("D{i}")

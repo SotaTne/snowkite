@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use snowkite_state::{StateProvider, StorageKind};
-use snowkite_v8::{DomHandle, DomShimOptions, JsRuntime, JsStorageOp};
+use snowkite_v8::{DomHandle, InitialPageState, JsRuntime, JsStorageOp};
 use url::Url;
 
 use crate::console::ConsoleMessage;
@@ -26,12 +26,12 @@ impl Page {
     /// Materialize a page from fetched HTML, boot `dom-shim` from the build-time
     /// V8 Startup Snapshot, and execute inline classic `<script>` elements in document order.
     pub fn load(url: Url, html: &str, initial_cookie_string: &str) -> RuntimeResult<Self> {
-        let opts = DomShimOptions {
+        let initial_page_state = InitialPageState {
             page_url: url.to_string(),
             initial_cookie_string: initial_cookie_string.to_string(),
-            ..DomShimOptions::default()
+            ..InitialPageState::default()
         };
-        let mut page = Self::init_with_options(url, html, &opts)?;
+        let mut page = Self::init_with_initial_state(url, html, &initial_page_state)?;
         page.run_inline_scripts(html)?;
         Ok(page)
     }
@@ -60,19 +60,23 @@ impl Page {
         let initial_cookie_string = document_cookie_string(state.cookies(), &url)?;
         let initial_local_storage = state.storage().entries(StorageKind::Local, &origin)?;
         let initial_session_storage = state.storage().entries(StorageKind::Session, &origin)?;
-        let opts = DomShimOptions {
+        let initial_page_state = InitialPageState {
             page_url: url.to_string(),
             initial_cookie_string,
             initial_local_storage,
             initial_session_storage,
         };
-        Self::init_with_options(url, html, &opts)
+        Self::init_with_initial_state(url, html, &initial_page_state)
     }
 
-    fn init_with_options(url: Url, html: &str, opts: &DomShimOptions) -> RuntimeResult<Self> {
+    fn init_with_initial_state(
+        url: Url,
+        html: &str,
+        initial_page_state: &InitialPageState,
+    ) -> RuntimeResult<Self> {
         let dom = DomHandle::new(html, url.as_str());
         let host = PageHost::new_handle();
-        let runtime = JsRuntime::with_dom_shim(dom, opts, host.clone())?;
+        let runtime = JsRuntime::with_dom_shim(dom, initial_page_state, host.clone())?;
         Ok(Self { url, runtime, host })
     }
 

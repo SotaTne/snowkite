@@ -1,6 +1,6 @@
 // Shared bootstrap context and global-property installer for Snowkite's Web API modules.
 
-export interface BootstrapOpts {
+export interface InitialPageState {
   pageUrl: string;
   initialCookieString?: string;
   initialLocalStorage?: ReadonlyArray<readonly [string, string]>;
@@ -26,7 +26,7 @@ export interface HostCore {
 export interface BootstrapContext {
   global: Record<string, unknown>;
   core: HostCore;
-  opts: BootstrapOpts;
+  initialPageState: InitialPageState;
 }
 
 export interface DefineGlobalsOptions {
