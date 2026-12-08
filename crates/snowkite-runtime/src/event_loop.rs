@@ -161,8 +161,38 @@ where
     T: HttpTransport,
     C: Clock,
 {
+    run_until(browser, clock, page, options, |_| Ok(false)).await
+}
+
+/// Drive `page`'s `TimerQueue` and queued JS `fetch()` requests concurrently
+/// until `should_stop(page)` returns `true`, the page becomes idle, or
+/// `options` limits are reached.
+///
+/// # Design rationale
+/// Pages with active `setInterval` heartbeats or background `fetch()` calls
+/// never become idle, so [`run_until_idle`] cannot return early before
+/// `options.timeout`. Condition-based early exit is required for future
+/// browser/CDP features such as `Runtime.evaluate(awaitPromise: true)`,
+/// `waitForFunction` / `waitForSelector`, and `load` / `DOMContentLoaded`
+/// waits.
+///
+/// Currently this API is only used by the in-process WPT runner to exit as
+/// soon as `testharness.js` records its completion result.
+pub async fn run_until<S, T, C, F>(
+    browser: &mut Browser<S, T>,
+    clock: &C,
+    page: &mut Page,
+    options: EventLoopOptions,
+    should_stop: F,
+) -> RuntimeResult<EventLoopReport>
+where
+    S: StateProvider,
+    T: HttpTransport,
+    C: Clock,
+    F: FnMut(&mut Page) -> RuntimeResult<bool>,
+{
     let (state, transport) = browser.split_mut();
-    run_until_idle_parts(state, transport, clock, page, options).await
+    run_until_parts(state, transport, clock, page, options, should_stop).await
 }
 
 /// Lower-level variant of [`run_until_idle`] taking borrowed `state`, `transport`,
@@ -179,6 +209,25 @@ where
     T: HttpTransport,
     C: Clock,
 {
+    run_until_parts(state, transport, clock, page, options, |_| Ok(false)).await
+}
+
+/// Lower-level variant of [`run_until`] taking borrowed `state`, `transport`,
+/// and `clock` directly.
+pub async fn run_until_parts<S, T, C, F>(
+    state: &mut S,
+    transport: &T,
+    clock: &C,
+    page: &mut Page,
+    options: EventLoopOptions,
+    mut should_stop: F,
+) -> RuntimeResult<EventLoopReport>
+where
+    S: StateProvider,
+    T: HttpTransport,
+    C: Clock,
+    F: FnMut(&mut Page) -> RuntimeResult<bool>,
+{
     let mut in_flight: FuturesUnordered<HopFuture<'_>> = FuturesUnordered::new();
     let mut counters = LoopCounters::new(options.max_turns);
     let deadline_ms = options.timeout.map(|d| {
@@ -187,6 +236,11 @@ where
     });
 
     loop {
+        if should_stop(page)? {
+            let idle = in_flight.is_empty() && page.next_timer_delay().is_none();
+            return Ok(counters.into_report(idle));
+        }
+
         // 1. Drain any newly queued JS `fetch()` requests and launch their first hop.
         drain_and_launch_fetches(state, transport, page, &mut in_flight, &mut counters)?;
 
@@ -698,6 +752,49 @@ mod tests {
         assert_eq!(
             page.eval_to_string("errMsg + '|' + ticks").unwrap(),
             "TypeError:connection refused|3"
+        );
+    }
+
+    #[tokio::test]
+    async fn event_loop_run_until_stops_early_while_interval_is_pending() {
+        let transport = AsyncMockTransport(|_req: HttpRequest| async {
+            Err(HttpError::new("unexpected fetch"))
+        });
+        let mut browser = Browser::new(MemoryStateProvider::new(), transport);
+        let clock = VirtualClock::default();
+        let url = Url::parse("https://early.test/").unwrap();
+        let mut page =
+            Page::load_with_state(url, "<html><body></body></html>", browser.state()).unwrap();
+
+        page.eval_to_string(
+            r#"
+            globalThis.ready = false;
+            globalThis.heartbeats = 0;
+            setInterval(() => { heartbeats += 1; }, 1000);
+            setTimeout(() => { ready = true; }, 50);
+            "#,
+        )
+        .unwrap();
+
+        let report = run_until(
+            &mut browser,
+            &clock,
+            &mut page,
+            EventLoopOptions {
+                max_turns: 100,
+                timeout: Some(Duration::from_secs(10)),
+            },
+            |p| Ok(p.eval_to_string("String(globalThis.ready)")? == "true"),
+        )
+        .await
+        .unwrap();
+
+        assert!(!report.idle);
+        assert_eq!(report.timers_fired, 1);
+        assert_eq!(clock.now_ms(), 50);
+        assert_eq!(
+            page.eval_to_string("ready + '|' + heartbeats").unwrap(),
+            "true|0"
         );
     }
 }
