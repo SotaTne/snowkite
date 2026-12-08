@@ -167,6 +167,17 @@ where
 /// Drive `page`'s `TimerQueue` and queued JS `fetch()` requests concurrently
 /// until `should_stop(page)` returns `true`, the page becomes idle, or
 /// `options` limits are reached.
+///
+/// # Design rationale
+/// Pages with active `setInterval` heartbeats or background `fetch()` calls
+/// never become idle, so [`run_until_idle`] cannot return early before
+/// `options.timeout`. Condition-based early exit is required for future
+/// browser/CDP features such as `Runtime.evaluate(awaitPromise: true)`,
+/// `waitForFunction` / `waitForSelector`, and `load` / `DOMContentLoaded`
+/// waits.
+///
+/// Currently this API is only used by the in-process WPT runner to exit as
+/// soon as `testharness.js` records its completion result.
 pub async fn run_until<S, T, C, F>(
     browser: &mut Browser<S, T>,
     clock: &C,
