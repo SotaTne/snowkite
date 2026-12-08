@@ -4,6 +4,7 @@ mod executor;
 mod harness;
 mod server;
 mod setup;
+mod transport;
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;

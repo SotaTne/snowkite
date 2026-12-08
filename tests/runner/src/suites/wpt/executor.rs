@@ -1,9 +1,10 @@
 //! In-process WPT worker execution built on `infra::pool::run_parallel`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use snowkite_io_std::{ReqwestTransport, TokioClock};
-use snowkite_runtime::{run_until_idle, Browser, EventLoopOptions};
+use snowkite_runtime::{run_until, Browser, EventLoopOptions};
 use snowkite_state_std::MemoryStateProvider;
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::timeout;
@@ -11,26 +12,30 @@ use tokio::time::timeout;
 use crate::infra::pool;
 
 use super::harness::{
-    classify_page_result, first_line, FileOutcome, HARNESS_SCRAPE_JS,
-    WPT_DISPATCH_AND_MAYBE_SCRAPE_JS, WPT_INIT_HOOK_JS,
+    classify_page_result, first_line, FileOutcome, HARNESS_DONE_CHECK_JS, HARNESS_SCRAPE_JS,
+    NO_HARNESS_SENTINEL, WPT_DISPATCH_AND_MAYBE_SCRAPE_JS, WPT_INIT_HOOK_JS,
 };
+use super::transport::{new_resource_cache, CachingWptTransport, WptResourceCache};
 
 /// Per-thread WPT execution context owning a `current_thread` Tokio runtime and
-/// reusable HTTP client (`!Send` V8 isolates are created and dropped on this thread).
+/// reusable caching HTTP transport (`!Send` V8 isolates are created and dropped on this thread).
 struct WptWorker {
     rt: Runtime,
-    transport: ReqwestTransport,
+    transport: CachingWptTransport<ReqwestTransport>,
 }
 
 impl WptWorker {
-    fn new() -> Result<Self, String> {
+    fn new(cache: WptResourceCache) -> Result<Self, String> {
         let rt = Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| format!("tokio worker runtime init failed: {e}"))?;
-        let transport =
+        let inner =
             ReqwestTransport::new().map_err(|e| format!("HTTP transport init failed: {e}"))?;
-        Ok(Self { rt, transport })
+        Ok(Self {
+            rt,
+            transport: CachingWptTransport::new(inner, cache),
+        })
     }
 
     fn run_test(&mut self, base_url: &str, test_path: &str, timeout_dur: Duration) -> FileOutcome {
@@ -49,16 +54,20 @@ pub fn execute_parallel(
     jobs: usize,
     per_test_timeout: Duration,
 ) -> Result<Vec<(String, FileOutcome)>, String> {
-    let outcomes = pool::run_parallel(selected, jobs, WptWorker::new, |worker, path| {
-        worker.run_test(base_url, path, per_test_timeout)
-    })?;
+    let resource_cache = new_resource_cache();
+    let outcomes = pool::run_parallel(
+        selected,
+        jobs,
+        || WptWorker::new(Arc::clone(&resource_cache)),
+        |worker, path| worker.run_test(base_url, path, per_test_timeout),
+    )?;
 
     Ok(selected.iter().cloned().zip(outcomes).collect())
 }
 
 async fn run_single_test(
     url: &str,
-    transport: ReqwestTransport,
+    transport: CachingWptTransport<ReqwestTransport>,
     per_test_timeout: Duration,
 ) -> FileOutcome {
     let clock = TokioClock::new();
@@ -80,6 +89,9 @@ async fn run_single_test(
         Err(e) => return FileOutcome::Error(first_line(&e.to_string())),
     };
 
+    if sync_result == NO_HARNESS_SENTINEL {
+        return FileOutcome::Error("testharness.js did not initialize".to_string());
+    }
     if !sync_result.is_empty() {
         return classify_page_result(&sync_result);
     }
@@ -90,7 +102,9 @@ async fn run_single_test(
     };
     match timeout(
         per_test_timeout,
-        run_until_idle(&mut browser, &clock, &mut page, options),
+        run_until(&mut browser, &clock, &mut page, options, |p| {
+            Ok(p.eval_to_string(HARNESS_DONE_CHECK_JS)? == "1")
+        }),
     )
     .await
     {
