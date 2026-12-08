@@ -3,7 +3,6 @@
 mod parser;
 mod setup;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -11,8 +10,9 @@ use std::time::Instant;
 use crate::cli::PwArgs;
 use crate::config::SuiteConfig;
 use crate::infra::cdp_server::RunningCdpServer;
+use crate::infra::output::JsonFile;
 use crate::infra::{fs as xfs, node};
-use crate::report::{self, SuiteReport};
+use crate::report::{GroupBreakdown, ShardRun, SuiteKind, SuiteReport};
 use crate::selection;
 
 pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
@@ -103,15 +103,17 @@ pub async fn run(cfg: &SuiteConfig, args: PwArgs) -> Result<ExitCode, String> {
         );
         if let Some(out_path) = args.common.json_out {
             let report = SuiteReport {
-                suite: "pw".to_string(),
-                shard: args.common.shard,
-                jobs,
-                duration_ms,
-                summary,
+                suite: SuiteKind::Pw,
+                run: ShardRun {
+                    shard: args.common.shard,
+                    jobs,
+                    duration_ms,
+                    summary,
+                },
                 subtests: None,
-                groups: BTreeMap::new(),
+                groups: GroupBreakdown::default(),
             };
-            report::write_json(&out_path, &report)?;
+            JsonFile::new(out_path).write(&report)?;
         }
     }
 

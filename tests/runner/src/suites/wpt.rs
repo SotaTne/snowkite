@@ -6,13 +6,13 @@ mod server;
 mod setup;
 mod transport;
 
-use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use crate::cli::WptArgs;
 use crate::config::SuiteConfig;
-use crate::report::{self, CountSummary, GroupReport, SuiteReport};
+use crate::infra::output::JsonFile;
+use crate::report::{CountSummary, GroupBreakdown, ShardRun, SuiteKind, SuiteReport};
 use crate::selection::{self, ShardSpec};
 
 use self::harness::FileOutcome;
@@ -102,7 +102,7 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
 
     println!(
         "\n[wpt] files:    {} ({:.2}s)",
-        report.summary,
+        report.run.summary,
         duration_ms as f64 / 1000.0
     );
     if let Some(sub) = &report.subtests {
@@ -115,11 +115,11 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
     }
 
     if let Some(out_path) = args.common.json_out {
-        report::write_json(&out_path, &report)?;
+        JsonFile::new(out_path).write(&report)?;
     }
 
     Ok(
-        if report.summary.failed == 0 && report.summary.timed_out == 0 {
+        if report.run.summary.failed == 0 && report.run.summary.timed_out == 0 {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -147,10 +147,10 @@ fn aggregate_outcomes(
 ) -> SuiteReport {
     let mut summary = CountSummary::default();
     let mut subtests = CountSummary::default();
-    let mut groups: BTreeMap<String, GroupReport> = BTreeMap::new();
+    let mut groups = GroupBreakdown::default();
 
     for (test_path, outcome) in outcomes {
-        let group = groups.entry(area_of_path(test_path)).or_default();
+        let group = groups.entry(area_of_path(test_path));
         let group_sub = group.subtests.get_or_insert_with(CountSummary::default);
 
         match outcome {
@@ -194,11 +194,13 @@ fn aggregate_outcomes(
     }
 
     SuiteReport {
-        suite: "wpt".to_string(),
-        shard,
-        jobs,
-        duration_ms,
-        summary,
+        suite: SuiteKind::Wpt,
+        run: ShardRun {
+            shard,
+            jobs,
+            duration_ms,
+            summary,
+        },
         subtests: Some(subtests),
         groups,
     }
@@ -231,18 +233,18 @@ mod tests {
         let shard = Some(ShardSpec { index: 1, total: 8 });
         let report = aggregate_outcomes(&outcomes, shard, 4, 1234, 5000, false);
 
-        assert_eq!(report.summary.passed, 1);
-        assert_eq!(report.summary.failed, 1);
-        assert_eq!(report.summary.timed_out, 1);
-        assert_eq!(report.summary.total(), 3);
+        assert_eq!(report.run.summary.passed, 1);
+        assert_eq!(report.run.summary.failed, 1);
+        assert_eq!(report.run.summary.timed_out, 1);
+        assert_eq!(report.run.summary.total(), 3);
 
         let sub = report.subtests.as_ref().unwrap();
         assert_eq!(sub.passed, 4);
         assert_eq!(sub.failed, 3);
         assert_eq!(sub.total(), 7);
 
-        assert_eq!(report.groups["dom"].summary.passed, 1);
-        assert_eq!(report.groups["dom"].summary.failed, 1);
-        assert_eq!(report.groups["xhr"].summary.timed_out, 1);
+        assert_eq!(report.groups.get("dom").unwrap().summary.passed, 1);
+        assert_eq!(report.groups.get("dom").unwrap().summary.failed, 1);
+        assert_eq!(report.groups.get("xhr").unwrap().summary.timed_out, 1);
     }
 }

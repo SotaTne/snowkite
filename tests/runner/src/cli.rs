@@ -23,6 +23,9 @@ pub enum Command {
 
     /// Run upstream Web Platform Tests (WPT) in-process against Snowkite's runtime.
     Wpt(WptArgs),
+
+    /// Merge sharded JSON reports and render a Markdown/JSON summary.
+    Summarize(SummarizeArgs),
 }
 
 /// Shared execution, sharding, reporting, and cache-setup flags flattened into every suite.
@@ -89,6 +92,25 @@ pub struct WptArgs {
 
     #[command(flatten)]
     pub common: CommonRunArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct SummarizeArgs {
+    /// Per-shard JSON report files produced by `--json-out`.
+    #[arg(required = true, value_name = "REPORT_JSON")]
+    pub inputs: Vec<PathBuf>,
+
+    /// Write the merged JSON report to this path.
+    #[arg(long = "json-out", value_name = "PATH")]
+    pub json_out: Option<PathBuf>,
+
+    /// Write a GitHub-flavored Markdown summary table to this path.
+    #[arg(long = "markdown-out", value_name = "PATH")]
+    pub markdown_out: Option<PathBuf>,
+
+    /// Append to `--markdown-out` (e.g. `$GITHUB_STEP_SUMMARY`) instead of overwriting.
+    #[arg(long = "append-markdown")]
+    pub append_markdown: bool,
 }
 
 #[cfg(test)]
