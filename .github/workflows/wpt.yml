@@ -15,8 +15,6 @@ on:
         description: 'Optional WPT path substring filter (e.g. /dom/)'
         type: string
         default: ''
-  schedule:
-    - cron: '0 18 * * *'
 
 permissions:
   contents: read
