@@ -106,6 +106,13 @@ jobs:
           pnpm --dir js/dom-shim-bundle install --frozen-lockfile
           pnpm --dir js/dom-shim-bundle run build
 
+      # Use `release-fast` (opt-level=3, lto=off, cgu=16):
+      # Measured 4-run averages on 160 WPT files (2 vCPU, shard 1/4, jobs=4):
+      #   - debug (opt=0):                 7.90s (2 timeouts, 307.2 MiB)
+      #   - deps opt=2 + workspace opt=0: 6.84s (0 timeouts, 103.8 MiB, warm +9.2s)
+      #   - release-fast (opt=3, cgu=16):  6.11s (0 timeouts,  92.1 MiB, warm +18.7s)
+      # Full opt=3 on snowkite-v8/snowkite-runtime cuts runtime by another ~11% with
+      # minimal variance, produces the smallest artifact, and costs only ~+9.5s warm.
       - name: Build snowkite-test-runner (release-fast)
         env:
           RUSTC_WRAPPER: sccache
