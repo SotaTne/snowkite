@@ -34,7 +34,7 @@ macro_rules! define_runtime_hooks {
                 as $variant:ident ($js_name:literal);
         )*
     ) => {
-        /// Private Rust -> JS hooks returned by `bootstrapDom(core, opts)` and retained
+        /// Private Rust -> JS hooks returned by `bootstrapDom(core, initialPageState)` and retained
         /// on `V8Context.hooks` (invisible to page scripts).
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum RuntimeHook {

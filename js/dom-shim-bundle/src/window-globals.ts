@@ -187,11 +187,11 @@ function createConsole(core: BootstrapContext["core"]): Record<string, unknown> 
 }
 
 export function installWindowGlobals(ctx: BootstrapContext): void {
-  const { global, core, opts } = ctx;
+  const { global, core, initialPageState } = ctx;
   const doc = global.document as Record<string, unknown> | undefined;
   const existingDocLocation =
     doc && typeof doc.location === "object" && doc.location !== null ? doc.location : null;
-  const location = existingDocLocation ?? createLocation(opts.pageUrl);
+  const location = existingDocLocation ?? createLocation(initialPageState.pageUrl);
   const navigator = createNavigator();
 
   const entries: Record<string, unknown> = {

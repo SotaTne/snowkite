@@ -6,8 +6,8 @@ import { installFetch, type RejectFetchHook, type ResolveFetchHook } from "./fet
 import {
   defineGlobals,
   type BootstrapContext,
-  type BootstrapOpts,
   type HostCore,
+  type InitialPageState,
 } from "./globals.ts";
 import { installMatchMedia } from "./match-media.ts";
 import { installTimers, type InvokeTimerHook } from "./timers.ts";
@@ -35,7 +35,7 @@ export interface DomShimBag {
   [key: string]: unknown;
 }
 
-export type BuildDocumentFn = (core: never, opts: BootstrapOpts) => DomShimBag;
+export type BuildDocumentFn = (core: never, initialPageState: InitialPageState) => DomShimBag;
 
 export interface SnowkiteRuntimeHooks {
   drainCookieWrites: () => string[];
@@ -61,7 +61,7 @@ function installDomShimGlobals(global: Record<string, unknown>, bag: DomShimBag)
 }
 
 export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
-  function bootstrapDom(core: HostCore, opts: BootstrapOpts): SnowkiteRuntimeHooks {
+  function bootstrapDom(core: HostCore, initialPageState: InitialPageState): SnowkiteRuntimeHooks {
     const global = globalThis as Record<string, unknown>;
     // One-shot hook: remove from `globalThis` immediately on entry.
     // The currently running `bootstrapDom` invocation continues uninterrupted,
@@ -69,11 +69,11 @@ export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
     delete global[BOOTSTRAP_HOOK];
 
     // 1. Install Kitesurf's `dom-shim` globals (`document`, `window`, DOM classes).
-    const bag = buildDocument(core as never, opts);
+    const bag = buildDocument(core as never, initialPageState);
     installDomShimGlobals(global, bag);
 
     // 2. Compose Snowkite Web API extensions via the unified `BootstrapContext`.
-    const ctx: BootstrapContext = { global, core, opts };
+    const ctx: BootstrapContext = { global, core, initialPageState };
     installWindowGlobals(ctx);
     installMatchMedia(ctx);
     const fetchHooks = installFetch(ctx);

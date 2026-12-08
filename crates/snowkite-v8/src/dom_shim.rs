@@ -10,7 +10,7 @@ use snowkite_state::StorageKind;
 /// once per isolate to wire `dom-shim` + Web API extensions.
 pub(crate) const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
 
-/// Initial page state passed to `bootstrapDom(core, opts)` (`BootstrapOpts` in
+/// Initial page state passed to `bootstrapDom(core, initialPageState)` (`InitialPageState` in
 /// `js/dom-shim-bundle/src/globals.ts`).
 #[derive(Debug, Clone, Default)]
 pub struct DomShimOptions {

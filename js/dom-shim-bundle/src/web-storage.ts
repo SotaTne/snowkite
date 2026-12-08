@@ -143,12 +143,13 @@ function createStorageObject(area: TrackedArea): Storage {
 export function installWebStorage(ctx: BootstrapContext): {
   drainStorageOps: () => StorageOpTuple[];
 } {
+  const { initialLocalStorage, initialSessionStorage } = ctx.initialPageState;
   const ops: StorageOpTuple[] = [];
   const localStorage = createStorageObject(
-    createTrackedArea("local", ctx.opts.initialLocalStorage, ops),
+    createTrackedArea("local", initialLocalStorage, ops),
   );
   const sessionStorage = createStorageObject(
-    createTrackedArea("session", ctx.opts.initialSessionStorage, ops),
+    createTrackedArea("session", initialSessionStorage, ops),
   );
 
   defineGlobals(

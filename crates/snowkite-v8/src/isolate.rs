@@ -82,14 +82,14 @@ impl JsRuntime {
     /// [`HostCallbacksHandle`].
     pub fn with_dom_shim(
         dom: DomHandle,
-        opts: &DomShimOptions,
+        initial_page_state: &DomShimOptions,
         host: HostCallbacksHandle,
     ) -> Result<Self, EvalError> {
         let params = v8::CreateParams::default()
             .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
         let mut rt = Self::create_raw(dom, params, SnapshotKey::DomShim, host);
-        let strings = opts.string_entries();
-        let pairs = opts.pair_entries();
+        let strings = initial_page_state.string_entries();
+        let pairs = initial_page_state.pair_entries();
         rt.bootstrap_dom_shim(BOOTSTRAP_HOOK, &strings, &pairs)?;
         Ok(rt)
     }
@@ -160,13 +160,13 @@ impl JsRuntime {
         self.with_scope(|tc| f(tc, &hooks))
     }
 
-    /// Invoke `globalThis[fn_name](core, opts)` and retain the returned hooks object
+    /// Invoke `globalThis[fn_name](core, initialPageState)` and retain the returned hooks object
     /// privately on this runtime (invisible to page scripts).
     pub(crate) fn bootstrap_dom_shim(
         &mut self,
         fn_name: &str,
-        string_options: &[(&str, &str)],
-        pair_list_options: &[(&str, &[(String, String)])],
+        string_entries: &[(&str, &str)],
+        pair_list_entries: &[(&str, &[(String, String)])],
     ) -> Result<(), EvalError> {
         let hooks = self.with_scope(|tc| {
             let global = tc.get_current_context().global(tc);
@@ -178,10 +178,14 @@ impl JsRuntime {
                 .map_err(|_| EvalError::message(format!("`{fn_name}` is not a function")))?;
 
             let core_obj = bridge::create_core_object(tc);
-            let js_opts = new_options_object(tc, string_options, pair_list_options)?;
+            let initial_page_state = new_initial_page_state(tc, string_entries, pair_list_entries)?;
 
             let ret = func
-                .call(tc, global.into(), &[core_obj.into(), js_opts.into()])
+                .call(
+                    tc,
+                    global.into(),
+                    &[core_obj.into(), initial_page_state.into()],
+                )
                 .ok_or_else(|| extract_exception(tc))?;
             let hooks_obj = v8::Local::<v8::Object>::try_from(ret)
                 .map_err(|_| EvalError::message(format!("`{fn_name}` did not return hooks")))?;
@@ -445,7 +449,7 @@ fn unwrap_settled_promise<'s>(
     }
 }
 
-fn new_options_object<'s>(
+fn new_initial_page_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     string_entries: &[(&str, &str)],
     pair_lists: &[(&str, &[(String, String)])],

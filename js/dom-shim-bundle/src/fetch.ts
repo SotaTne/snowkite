@@ -272,13 +272,13 @@ export function installFetch(ctx: BootstrapContext): {
   resolveFetch: ResolveFetchHook;
   rejectFetch: RejectFetchHook;
 } {
-  const { core, global, opts } = ctx;
+  const { core, global, initialPageState } = ctx;
   const pending = new Map<number, PendingFetch>();
 
   function fetch(input: RequestInfo | URL, init?: RequestInit): Promise<SnowkiteResponse> {
     let resolvedUrl: string;
     try {
-      resolvedUrl = resolveInputUrl(input, opts.pageUrl);
+      resolvedUrl = resolveInputUrl(input, initialPageState.pageUrl);
     } catch (err) {
       return Promise.reject(err instanceof Error ? err : new TypeError(String(err)));
     }
