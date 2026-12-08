@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::cli::WptArgs;
 use crate::config::SuiteConfig;
 use crate::infra::output::JsonFile;
-use crate::report::{CountSummary, GroupBreakdown, SuiteKind, SuiteReport};
+use crate::report::{CountSummary, GroupBreakdown, ShardRun, SuiteKind, SuiteReport};
 use crate::selection::{self, ShardSpec};
 
 use self::harness::FileOutcome;
@@ -102,7 +102,7 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
 
     println!(
         "\n[wpt] files:    {} ({:.2}s)",
-        report.summary,
+        report.run.summary,
         duration_ms as f64 / 1000.0
     );
     if let Some(sub) = &report.subtests {
@@ -119,7 +119,7 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
     }
 
     Ok(
-        if report.summary.failed == 0 && report.summary.timed_out == 0 {
+        if report.run.summary.failed == 0 && report.run.summary.timed_out == 0 {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -195,10 +195,12 @@ fn aggregate_outcomes(
 
     SuiteReport {
         suite: SuiteKind::Wpt,
-        shard,
-        jobs,
-        duration_ms,
-        summary,
+        run: ShardRun {
+            shard,
+            jobs,
+            duration_ms,
+            summary,
+        },
         subtests: Some(subtests),
         groups,
     }
@@ -231,10 +233,10 @@ mod tests {
         let shard = Some(ShardSpec { index: 1, total: 8 });
         let report = aggregate_outcomes(&outcomes, shard, 4, 1234, 5000, false);
 
-        assert_eq!(report.summary.passed, 1);
-        assert_eq!(report.summary.failed, 1);
-        assert_eq!(report.summary.timed_out, 1);
-        assert_eq!(report.summary.total(), 3);
+        assert_eq!(report.run.summary.passed, 1);
+        assert_eq!(report.run.summary.failed, 1);
+        assert_eq!(report.run.summary.timed_out, 1);
+        assert_eq!(report.run.summary.total(), 3);
 
         let sub = report.subtests.as_ref().unwrap();
         assert_eq!(sub.passed, 4);

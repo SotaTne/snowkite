@@ -1,6 +1,7 @@
 //! Strongly typed suite report models with Serde JSON and composable [`ToMarkdown`] support.
 
 pub mod merge;
+pub mod shard;
 pub mod summarize;
 
 use std::cmp::Reverse;
@@ -11,7 +12,8 @@ use std::ops::AddAssign;
 use serde::{Deserialize, Serialize};
 
 use crate::infra::output::{self, Align, MarkdownTable, ToMarkdown};
-use crate::selection::ShardSpec;
+
+pub use shard::{ShardRun, ShardRuns};
 
 /// Typed suite identifier serialized as lowercase in JSON reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,10 +277,8 @@ impl ToMarkdown for GroupBreakdown {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SuiteReport {
     pub suite: SuiteKind,
-    pub shard: Option<ShardSpec>,
-    pub jobs: usize,
-    pub duration_ms: u64,
-    pub summary: CountSummary,
+    #[serde(flatten)]
+    pub run: ShardRun,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtests: Option<CountSummary>,
     #[serde(default, skip_serializing_if = "GroupBreakdown::is_empty")]
@@ -287,20 +287,11 @@ pub struct SuiteReport {
 
 impl ToMarkdown for SuiteReport {
     fn to_markdown(&self) -> String {
-        let shard_note = self
-            .shard
-            .map(|s| format!("**Shard:** {s} | "))
-            .unwrap_or_default();
-        let meta = format!(
-            "- {shard_note}**Jobs:** {} | **Duration:** {}",
-            self.jobs,
-            format_duration(self.duration_ms)
-        );
         let overall =
-            OverallTable::new(self.suite, &self.summary, self.subtests.as_ref()).to_markdown();
+            OverallTable::new(self.suite, &self.run.summary, self.subtests.as_ref()).to_markdown();
         output::join_sections([
             format!("## {} Summary", self.suite.title()),
-            meta,
+            self.run.meta_markdown(),
             overall,
             self.groups.section_markdown(self.suite.group_heading()),
         ])
@@ -322,6 +313,8 @@ pub(crate) fn format_duration(duration_ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::selection::ShardSpec;
+
     use super::*;
 
     #[test]
@@ -341,27 +334,35 @@ mod tests {
     }
 
     #[test]
-    fn suite_report_omits_optional_sections_when_empty() {
+    fn suite_report_flattens_shard_run_and_omits_empty_sections() {
         let report = SuiteReport {
             suite: SuiteKind::Pw,
-            shard: Some(ShardSpec { index: 1, total: 4 }),
-            jobs: 4,
-            duration_ms: 1500,
-            summary: CountSummary {
-                passed: 10,
-                failed: 2,
-                timed_out: 1,
-                skipped: 3,
-                other: 0,
+            run: ShardRun {
+                shard: Some(ShardSpec { index: 1, total: 4 }),
+                jobs: 4,
+                duration_ms: 1500,
+                summary: CountSummary {
+                    passed: 10,
+                    failed: 2,
+                    timed_out: 1,
+                    skipped: 3,
+                    other: 0,
+                },
             },
             subtests: None,
             groups: GroupBreakdown::default(),
         };
 
         let json = serde_json::to_string(&report).unwrap();
-        assert!(json.contains("\"suite\":\"pw\""));
-        assert!(!json.contains("\"subtests\""));
-        assert!(!json.contains("\"groups\""));
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["suite"], "pw");
+        assert_eq!(value["shard"]["index"], 1);
+        assert_eq!(value["jobs"], 4);
+        assert_eq!(value["duration_ms"], 1500);
+        assert_eq!(value["summary"]["passed"], 10);
+        assert!(value.get("run").is_none());
+        assert!(value.get("subtests").is_none());
+        assert!(value.get("groups").is_none());
 
         let parsed: SuiteReport = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, report);

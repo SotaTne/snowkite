@@ -1,12 +1,13 @@
-//! Pure typed aggregation of sharded [`SuiteReport`]s with compositional [`ToMarkdown`].
+//! Strictly merge-only models and logic for combining sharded [`SuiteReport`]s.
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::infra::output::{self, Align, MarkdownTable, ToMarkdown};
+use crate::infra::output::{self, ToMarkdown};
 use crate::report::{
-    format_duration, CountSummary, GroupBreakdown, OverallTable, SuiteKind, SuiteReport,
+    format_duration, CountSummary, GroupBreakdown, OverallTable, ShardRun, ShardRuns, SuiteKind,
+    SuiteReport,
 };
 use crate::selection::ShardSpec;
 
@@ -119,57 +120,12 @@ impl DurationSummary {
     }
 }
 
-/// Execution summary for a single shard.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShardTiming {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shard: Option<ShardSpec>,
-    pub jobs: usize,
-    pub duration_ms: u64,
-    pub summary: CountSummary,
-}
-
-/// Sorted list of shard execution timings serialized transparently as a JSON array.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ShardTimings(Vec<ShardTiming>);
-
-impl ShardTimings {
-    #[cfg(test)]
-    pub fn as_slice(&self) -> &[ShardTiming] {
-        &self.0
-    }
-}
-
-impl ToMarkdown for ShardTimings {
+impl ToMarkdown for DurationSummary {
     fn to_markdown(&self) -> String {
-        if self.0.len() <= 1 {
-            return String::new();
-        }
-        let mut table = MarkdownTable::new(&[
-            ("Shard", Align::Left),
-            ("Jobs", Align::Right),
-            ("Passed / Total", Align::Right),
-            ("Timeout", Align::Right),
-            ("Duration", Align::Right),
-        ]);
-        for timing in &self.0 {
-            let shard_str = timing
-                .shard
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "-".to_string());
-            table.push_row([
-                shard_str,
-                timing.jobs.to_string(),
-                format!("{} / {}", timing.summary.passed, timing.summary.total()),
-                timing.summary.timed_out.to_string(),
-                format_duration(timing.duration_ms),
-            ]);
-        }
         format!(
-            "<details>\n<summary>Shard timings ({} shards)</summary>\n\n{}\n\n</details>",
-            self.0.len(),
-            table.to_markdown()
+            "**Wall time:** {} | **Total compute:** {}",
+            format_duration(self.wall_ms),
+            format_duration(self.total_ms)
         )
     }
 }
@@ -185,7 +141,7 @@ pub struct MergedSuiteReport {
     pub subtests: Option<CountSummary>,
     #[serde(default, skip_serializing_if = "GroupBreakdown::is_empty")]
     pub groups: GroupBreakdown,
-    pub shards: ShardTimings,
+    pub shards: ShardRuns,
 }
 
 impl MergedSuiteReport {
@@ -201,7 +157,7 @@ impl MergedSuiteReport {
         let mut summary = CountSummary::default();
         let mut subtests: Option<CountSummary> = None;
         let mut groups = GroupBreakdown::default();
-        let mut shards = Vec::with_capacity(reports.len());
+        let mut shards: Vec<ShardRun> = Vec::with_capacity(reports.len());
 
         for report in reports {
             if report.suite != suite {
@@ -210,9 +166,9 @@ impl MergedSuiteReport {
                     report.suite
                 ));
             }
-            coverage.record(report.shard)?;
+            coverage.record(report.run.shard)?;
 
-            summary += &report.summary;
+            summary += &report.run.summary;
             if let Some(sub) = &report.subtests {
                 *subtests.get_or_insert_with(CountSummary::default) += sub;
             }
@@ -220,16 +176,9 @@ impl MergedSuiteReport {
                 groups.merge_entry(name, group);
             }
 
-            duration.record(report.duration_ms);
-            shards.push(ShardTiming {
-                shard: report.shard,
-                jobs: report.jobs,
-                duration_ms: report.duration_ms,
-                summary: report.summary.clone(),
-            });
+            duration.record(report.run.duration_ms);
+            shards.push(report.run.clone());
         }
-
-        shards.sort_by_key(|entry| entry.shard.map(|s| s.index).unwrap_or(0));
 
         Ok(Self {
             suite,
@@ -238,7 +187,7 @@ impl MergedSuiteReport {
             summary,
             subtests,
             groups,
-            shards: ShardTimings(shards),
+            shards: ShardRuns::new_sorted(shards),
         })
     }
 }
@@ -246,10 +195,9 @@ impl MergedSuiteReport {
 impl ToMarkdown for MergedSuiteReport {
     fn to_markdown(&self) -> String {
         let meta = format!(
-            "- **Shards:** {} | **Wall time:** {} | **Total compute:** {}",
+            "- **Shards:** {} | {}",
             self.coverage.label(),
-            format_duration(self.duration.wall_ms),
-            format_duration(self.duration.total_ms),
+            self.duration.to_markdown(),
         );
         let overall =
             OverallTable::new(self.suite, &self.summary, self.subtests.as_ref()).to_markdown();
@@ -301,10 +249,12 @@ mod tests {
         };
         SuiteReport {
             suite: SuiteKind::Wpt,
-            shard: Some(ShardSpec { index, total }),
-            jobs: 4,
-            duration_ms,
-            summary: count(dom_pass + xhr_pass, dom_fail + xhr_fail, 1, 0),
+            run: ShardRun {
+                shard: Some(ShardSpec { index, total }),
+                jobs: 4,
+                duration_ms,
+                summary: count(dom_pass + xhr_pass, dom_fail + xhr_fail, 1, 0),
+            },
             subtests: Some(count(
                 dom_pass * 2 + xhr_pass * 3,
                 dom_fail * 2 + xhr_fail * 2,
@@ -369,10 +319,12 @@ mod tests {
         let wpt = wpt_shard_report(1, 2, 1000, 1, 0, 0, 0);
         let pw = SuiteReport {
             suite: SuiteKind::Pw,
-            shard: Some(ShardSpec { index: 2, total: 2 }),
-            jobs: 2,
-            duration_ms: 500,
-            summary: count(1, 0, 0, 0),
+            run: ShardRun {
+                shard: Some(ShardSpec { index: 2, total: 2 }),
+                jobs: 2,
+                duration_ms: 500,
+                summary: count(1, 0, 0, 0),
+            },
             subtests: None,
             groups: GroupBreakdown::default(),
         };
@@ -389,10 +341,12 @@ mod tests {
     fn merged_pw_report_to_markdown_omits_optional_sections() {
         let pw = SuiteReport {
             suite: SuiteKind::Pw,
-            shard: None,
-            jobs: 4,
-            duration_ms: 65_200,
-            summary: count(97, 35, 2, 2),
+            run: ShardRun {
+                shard: None,
+                jobs: 4,
+                duration_ms: 65_200,
+                summary: count(97, 35, 2, 2),
+            },
             subtests: None,
             groups: GroupBreakdown::default(),
         };
