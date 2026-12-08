@@ -1,0 +1,237 @@
+name: WPT
+
+on:
+  workflow_dispatch:
+    inputs:
+      timeout_ms:
+        description: 'Per-test timeout in milliseconds'
+        type: string
+        default: '3000'
+      jobs:
+        description: 'Worker threads per shard (0 = auto logical CPUs)'
+        type: string
+        default: '8'
+      filter:
+        description: 'Optional WPT path substring filter (e.g. /dom/)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
+
+jobs:
+  build:
+    name: Build WPT runner (release-fast)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    outputs:
+      wpt_revision: ${{ steps.wpt-rev.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Setup Rust toolchain
+        run: rustup show active-toolchain
+
+      - uses: taiki-e/install-action@v2.90.15
+        with:
+          tool: mold
+
+      - name: Cache upstream sync (.xtask-cache & vendor)
+        id: upstream-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            .xtask-cache
+            vendor
+          key: upstream-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream.toml', 'upstream.lock', 'patches/**') }}
+          restore-keys: |
+            upstream-${{ runner.os }}-${{ runner.arch }}-
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          prefix-key: v0-wpt-release-fast
+          workspaces: |
+            .
+            xtask
+          cache-on-failure: true
+
+      # Place AFTER rust-cache so post-job saves gn_out BEFORE rust-cache pruning.
+      - name: Cache rusty_v8 static library (release-fast)
+        id: rusty-v8-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: target/release-fast/build/gn_out
+          key: rusty-v8-release-fast-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Invalidate stale v8 build script stamp if gn_out cache missed
+        if: steps.rusty-v8-cache.outputs.cache-hit != 'true'
+        run: rm -rf target/release-fast/build/v8
+
+      - uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Verify upstream.lock
+        run: cargo xtask lock --check
+
+      - name: Sync upstream Kitesurf & vendor crates
+        if: steps.upstream-cache.outputs.cache-hit != 'true'
+        run: cargo xtask sync --locked
+
+      - name: Read pinned WPT revision
+        id: wpt-rev
+        run: |
+          sha="$(jq -r '.revision' vendor/tests/wpt/wpt-revision.json)"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache WPT checkout
+        id: wpt-checkout-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: tests/.cache/wpt
+          key: wpt-checkout-${{ steps.wpt-rev.outputs.sha }}
+
+      - name: Build dom-shim bundle
+        run: |
+          command -v pnpm >/dev/null 2>&1 || npm install -g pnpm
+          pnpm --dir js/dom-shim-bundle install --frozen-lockfile
+          pnpm --dir js/dom-shim-bundle run build
+
+      # Use `release-fast` (opt-level=3, lto=off, cgu=16):
+      # Measured 4-run averages on 160 WPT files (2 vCPU, shard 1/4, jobs=4):
+      #   - debug (opt=0):                 7.90s (2 timeouts, 307.2 MiB)
+      #   - deps opt=2 + workspace opt=0: 6.84s (0 timeouts, 103.8 MiB, warm +9.2s)
+      #   - release-fast (opt=3, cgu=16):  6.11s (0 timeouts,  92.1 MiB, warm +18.7s)
+      # Full opt=3 on snowkite-v8/snowkite-runtime cuts runtime by another ~11% with
+      # minimal variance, produces the smallest artifact, and costs only ~+9.5s warm.
+      - name: Build snowkite-test-runner (release-fast)
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo build --profile release-fast -p snowkite-test-runner
+
+      - name: Warm WPT checkout cache
+        if: steps.wpt-checkout-cache.outputs.cache-hit != 'true'
+        run: ./target/release-fast/snowkite-test-runner wpt --setup-only
+
+      - name: Upload WPT runner bundle
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: wpt-runner-bundle
+          compression-level: 1
+          retention-days: 1
+          path: |
+            target/release-fast/snowkite-test-runner
+            vendor/tests/wpt/wpt-revision.json
+            vendor/tests/wpt/wpt-tests.json
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  wpt:
+    name: WPT (${{ matrix.shard }}/8)
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download WPT runner bundle
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: wpt-runner-bundle
+
+      - name: Restore WPT checkout cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: tests/.cache/wpt
+          key: wpt-checkout-${{ needs.build.outputs.wpt_revision }}
+
+      - name: Run WPT shard ${{ matrix.shard }}/8
+        env:
+          WPT_SHARD: "${{ matrix.shard }}/8"
+          WPT_TIMEOUT_MS: "${{ inputs.timeout_ms || '3000' }}"
+          WPT_JOBS: "${{ inputs.jobs || '8' }}"
+          WPT_FILTER: "${{ inputs.filter || '' }}"
+          WPT_OUT: "wpt-shard-${{ matrix.shard }}.json"
+        run: |
+          chmod +x target/release-fast/snowkite-test-runner
+          args=(
+            wpt
+            --shard "$WPT_SHARD"
+            --jobs "$WPT_JOBS"
+            --timeout-ms "$WPT_TIMEOUT_MS"
+            --json-out "$WPT_OUT"
+          )
+          if [ -n "$WPT_FILTER" ]; then
+            args+=(--filter "$WPT_FILTER")
+          fi
+          ./target/release-fast/snowkite-test-runner "${args[@]}"
+
+      - name: Upload shard JSON report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: wpt-shard-${{ matrix.shard }}
+          path: wpt-shard-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  summary:
+    name: WPT Summary
+    needs: [build, wpt]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Download WPT runner bundle
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: wpt-runner-bundle
+
+      - name: Download all shard JSON reports
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: wpt-shard-*
+          path: shard-reports
+          merge-multiple: true
+
+      - name: Render WPT summary
+        run: |
+          chmod +x target/release-fast/snowkite-test-runner
+          shopt -s nullglob
+          files=(shard-reports/wpt-shard-*.json)
+          if [ "${#files[@]}" -eq 0 ]; then
+            {
+              echo "## WPT Summary"
+              echo ""
+              echo "> [!WARNING]"
+              echo "> No shard JSON reports were uploaded."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          ./target/release-fast/snowkite-test-runner summarize "${files[@]}" \
+            --markdown-out "$GITHUB_STEP_SUMMARY" \
+            --append-markdown \
+            --json-out wpt-summary.json
+
+      - name: Upload merged WPT summary JSON
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: wpt-summary
+          path: wpt-summary.json
+          if-no-files-found: ignore
+          retention-days: 30
