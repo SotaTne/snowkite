@@ -35,14 +35,7 @@ export interface DomShimBag {
   [key: string]: unknown;
 }
 
-export type BuildDocumentFn = (
-  core: never,
-  options: InitialPageState & {
-    getComputedStyleForAuthId: HostCore["computedStyle"];
-    getComputedStyleValueForAuthId: HostCore["computedStyleValue"];
-    getInlinePropertyValue: HostCore["getInlinePropertyValue"];
-  },
-) => DomShimBag;
+type BuildDom = (core: HostCore, initialPageState: InitialPageState) => DomShimBag;
 
 export interface SnowkiteRuntimeHooks {
   drainCookieWrites: () => string[];
@@ -67,23 +60,16 @@ function installDomShimGlobals(global: Record<string, unknown>, bag: DomShimBag)
   });
 }
 
-export function registerBootstrapHook(buildDocument: BuildDocumentFn): void {
+export function registerBootstrapHook(buildDom: BuildDom): void {
   function bootstrapDom(core: HostCore, initialPageState: InitialPageState): SnowkiteRuntimeHooks {
     const global = globalThis as Record<string, unknown>;
     // One-shot hook: remove from `globalThis` immediately on entry.
     // The currently running `bootstrapDom` invocation continues uninterrupted,
-    // while ensuring `buildDocument`, error paths, and page scripts never observe it.
+    // while ensuring DOM initialization, error paths, and page scripts never observe it.
     delete global[BOOTSTRAP_HOOK];
 
     // 1. Install Kitesurf's `dom-shim` globals (`document`, `window`, DOM classes).
-    const bag = buildDocument(core as never, {
-      ...initialPageState,
-      getComputedStyleForAuthId: (id, pseudo) =>
-        core.computedStyle(id, pseudo)?.filter(({ name }) => name !== "page-orientation") ?? null,
-      getComputedStyleValueForAuthId: (id, name) =>
-        name === "page-orientation" ? null : core.computedStyleValue(id, name),
-      getInlinePropertyValue: core.getInlinePropertyValue,
-    });
+    const bag = buildDom(core, initialPageState);
     installDomShimGlobals(global, bag);
 
     // 2. Compose Snowkite Web API extensions via the unified `BootstrapContext`.
