@@ -1,5 +1,7 @@
 // Shared bootstrap context and global-property installer for Snowkite's Web API modules.
 
+import type { TextDecoder as WorkerdTextDecoder } from "@cloudflare/workers-types";
+
 export interface InitialPageState {
   pageUrl: string;
   characterSet: string;
@@ -8,11 +10,13 @@ export interface InitialPageState {
   initialSessionStorage?: ReadonlyArray<readonly [string, string]>;
 }
 
-export type TextDecoderInput = BufferSource | SharedArrayBuffer;
+type WorkerdDecodeArgs = Parameters<WorkerdTextDecoder["decode"]>;
+export type TextDecoderInput = NonNullable<WorkerdDecodeArgs[0]> | SharedArrayBuffer;
+export type TextDecodeOptions = Partial<NonNullable<WorkerdDecodeArgs[1]>>;
 
 export type DecodeText = (
   input: TextDecoderInput | undefined,
-  options: Partial<TextDecoderDecodeOptions> | undefined,
+  options: TextDecodeOptions | undefined,
   viewConstructor: Uint8ArrayConstructor,
 ) => string;
 

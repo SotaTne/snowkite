@@ -10,7 +10,7 @@ struct Decoders {
     entries: HashMap<u32, (TextDecoder, v8::Weak<v8::Function>)>,
 }
 
-pub(crate) fn create(
+pub(crate) fn cb_create_text_decoder(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
@@ -42,7 +42,7 @@ pub(crate) fn create(
     decoders.next_id = next_id;
 
     let data = v8::Integer::new_from_unsigned(scope, id);
-    let Some(callback) = v8::Function::builder(decode)
+    let Some(callback) = v8::Function::builder(cb_decode_text)
         .data(data.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
@@ -69,7 +69,7 @@ pub(crate) fn create(
     rv.set(pair.into());
 }
 
-fn decode(
+fn cb_decode_text(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
