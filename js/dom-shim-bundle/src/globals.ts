@@ -2,6 +2,7 @@
 
 export interface InitialPageState {
   pageUrl: string;
+  characterSet: string;
   initialCookieString?: string;
   initialLocalStorage?: ReadonlyArray<readonly [string, string]>;
   initialSessionStorage?: ReadonlyArray<readonly [string, string]>;

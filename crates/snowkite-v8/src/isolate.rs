@@ -7,10 +7,10 @@ use std::rc::Rc;
 use kitesurf_core::DomHandle;
 
 use crate::bridge;
-use crate::dom_shim::{InitialPageState, BOOTSTRAP_HOOK};
+use crate::dom_shim::{InitialPageState, BOOTSTRAP_HOOK, DECODE_HTML_HOOK};
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::host_callbacks::HostCallbacksHandle;
-use crate::host_contract::conv::{FromHookReturn, ToHookArgs};
+use crate::host_contract::conv::{FromHookReturn, ToHookArg, ToHookArgs};
 use crate::host_contract::RuntimeHook;
 use crate::snapshot::{init_v8, DOM_SHIM_SNAPSHOT};
 use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
@@ -29,7 +29,10 @@ struct V8Context {
 }
 
 impl V8Context {
-    fn new(mut isolate: v8::OwnedIsolate, snapshot_guard: IsolateGuard<'static>) -> Self {
+    fn new(params: v8::CreateParams, key: SnapshotKey) -> Self {
+        init_v8();
+        let snapshot_guard = acquire_isolate(key);
+        let mut isolate = v8::Isolate::new(params);
         let context = {
             v8::scope!(let handle_scope, &mut isolate);
             let context = v8::Context::new(handle_scope, Default::default());
@@ -42,6 +45,29 @@ impl V8Context {
             isolate,
             _snapshot_guard: snapshot_guard,
         }
+    }
+    fn from_dom_shim_snapshot() -> Self {
+        let params = v8::CreateParams::default()
+            .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
+        Self::new(params, SnapshotKey::DomShim)
+    }
+
+    /// Enter the V8 context inside a `TryCatch` scope, execute `f`,
+    /// and flush microtasks on success.
+    fn with_scope<T>(
+        &mut self,
+        f: impl FnOnce(
+            &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
+        ) -> Result<T, EvalError>,
+    ) -> Result<T, EvalError> {
+        v8::scope!(let handle_scope, &mut self.isolate);
+        let context = v8::Local::new(handle_scope, &self.context);
+        let scope = &mut v8::ContextScope::new(handle_scope, context);
+        v8::tc_scope!(let try_catch, scope);
+
+        let out = f(try_catch)?;
+        try_catch.perform_microtask_checkpoint();
+        Ok(out)
     }
 }
 
@@ -85,13 +111,36 @@ impl JsRuntime {
         initial_page_state: &InitialPageState,
         host: HostCallbacksHandle,
     ) -> Result<Self, EvalError> {
-        let params = v8::CreateParams::default()
-            .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
-        let mut rt = Self::create_raw(dom, params, SnapshotKey::DomShim, host);
-        let strings = initial_page_state.string_entries();
-        let pairs = initial_page_state.pair_entries();
-        rt.bootstrap_dom_shim(BOOTSTRAP_HOOK, &strings, &pairs)?;
+        let mut rt = Self::bind(V8Context::from_dom_shim_snapshot(), dom, host);
+        rt.bootstrap_page(initial_page_state, "UTF-8")?;
         Ok(rt)
+    }
+
+    /// Decode an HTTP document and boot its DOM in the same V8 isolate.
+    pub fn with_html_bytes(
+        bytes: Vec<u8>,
+        content_type: &str,
+        initial_page_state: &InitialPageState,
+        host: HostCallbacksHandle,
+    ) -> Result<(Self, String), EvalError> {
+        let mut v8 = V8Context::from_dom_shim_snapshot();
+        let (html, character_set) = decode_html(&mut v8, bytes, content_type)?;
+        let dom = DomHandle::new(&html, &initial_page_state.page_url);
+        let mut rt = Self::bind(v8, dom, host);
+        rt.bootstrap_page(initial_page_state, character_set)?;
+        Ok((rt, html))
+    }
+
+    fn bootstrap_page(
+        &mut self,
+        state: &InitialPageState,
+        character_set: &str,
+    ) -> Result<(), EvalError> {
+        self.bootstrap_dom_shim(
+            BOOTSTRAP_HOOK,
+            &state.string_entries(character_set),
+            &state.pair_entries(),
+        )
     }
 
     fn create_raw(
@@ -100,21 +149,23 @@ impl JsRuntime {
         key: SnapshotKey,
         host: HostCallbacksHandle,
     ) -> Self {
-        init_v8();
-        let snapshot_guard = acquire_isolate(key);
+        Self::bind(V8Context::new(params, key), dom, host)
+    }
 
+    fn bind(mut v8: V8Context, dom: DomHandle, host: HostCallbacksHandle) -> Self {
         let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
 
-        let mut isolate = v8::Isolate::new(params);
-        isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
-        isolate.set_promise_reject_callback(promise_reject_callback);
-        isolate.set_slot(Rc::clone(&dom));
-        isolate.set_slot(unhandled_rejections.clone());
-        isolate.set_slot(host);
+        v8.isolate
+            .set_capture_stack_trace_for_uncaught_exceptions(true, 10);
+        v8.isolate
+            .set_promise_reject_callback(promise_reject_callback);
+        v8.isolate.set_slot(Rc::clone(&dom));
+        v8.isolate.set_slot(unhandled_rejections.clone());
+        v8.isolate.set_slot(host);
 
         Self {
-            v8: V8Context::new(isolate, snapshot_guard),
+            v8,
             dom,
             unhandled_rejections,
             next_object_id: 1,
@@ -136,14 +187,7 @@ impl JsRuntime {
             &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
         ) -> Result<T, EvalError>,
     ) -> Result<T, EvalError> {
-        v8::scope!(let handle_scope, &mut self.v8.isolate);
-        let context = v8::Local::new(handle_scope, &self.v8.context);
-        let scope = &mut v8::ContextScope::new(handle_scope, context);
-        v8::tc_scope!(let try_catch, scope);
-
-        let out = f(try_catch)?;
-        try_catch.perform_microtask_checkpoint();
-        Ok(out)
+        self.v8.with_scope(f)
     }
 
     fn with_hooks<T>(
@@ -378,6 +422,54 @@ impl ResolvedCallArg<'_> {
             Self::Undefined => Ok(v8::undefined(tc).into()),
         }
     }
+}
+
+fn decode_html(
+    context: &mut V8Context,
+    bytes: Vec<u8>,
+    content_type: &str,
+) -> Result<(String, &'static str), EvalError> {
+    // The HTML parser and script scanner each discard the leading BOM.
+    // Preserve it here so a second BOM survives as document text.
+    if let Some((encoding, _)) = encoding_rs::Encoding::for_bom(&bytes) {
+        let (html, _) = encoding.decode_without_bom_handling(&bytes);
+        return Ok((html.into_owned(), encoding.name()));
+    }
+
+    context.with_scope(|tc| {
+        let global = tc.get_current_context().global(tc);
+        let key = v8_str(tc, DECODE_HTML_HOOK, "HTML decoder hook")?;
+        let hook = global
+            .get(tc, key.into())
+            .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+            .ok_or_else(|| EvalError::message("missing HTML decoder hook"))?;
+        let factory = v8::Function::new(tc, crate::text_decoder::create)
+            .ok_or_else(|| EvalError::message("failed to create TextDecoder factory"))?;
+        let bytes = bytes.to_hook_arg(tc)?;
+        let content_type = v8_str(tc, content_type, "Content-Type")?;
+        let result = hook
+            .call(
+                tc,
+                global.into(),
+                &[factory.into(), bytes, content_type.into()],
+            )
+            .ok_or_else(|| extract_exception(tc))?;
+        let result = v8::Local::<v8::Object>::try_from(result)
+            .map_err(|_| EvalError::message("invalid HTML decoder result"))?;
+        let mut read_string = |name| {
+            let key = v8_str(tc, name, "HTML decoder result key")?;
+            result
+                .get(tc, key.into())
+                .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
+                .map(|value| value.to_rust_string_lossy(tc))
+                .ok_or_else(|| EvalError::message(format!("invalid HTML decoder result: {name}")))
+        };
+        let html = read_string("html")?;
+        let label = read_string("charset")?;
+        let encoding = encoding_rs::Encoding::for_label(label.as_bytes())
+            .ok_or_else(|| EvalError::message(format!("unknown HTML encoding: {label}")))?;
+        Ok((html, encoding.name()))
+    })
 }
 
 fn v8_str<'s>(

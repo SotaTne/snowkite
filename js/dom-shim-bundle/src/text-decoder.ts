@@ -59,7 +59,11 @@ for (const name of ["encoding", "fatal", "ignoreBOM", "decode"]) {
 // Kitesurf captures TextDecoder while evaluating the bundle for the V8 snapshot.
 defineGlobals(globalThis as Record<string, unknown>, { TextDecoder }, { enumerable: false });
 
+export function setTextDecoderFactory(factory: HostCore["createTextDecoder"]): void {
+  createDecoder = factory;
+}
+
 export function installTextDecoder({ core, global }: BootstrapContext): void {
-  createDecoder = core.createTextDecoder;
+  setTextDecoderFactory(core.createTextDecoder);
   defineGlobals(global, { TextDecoder }, { enumerable: false });
 }

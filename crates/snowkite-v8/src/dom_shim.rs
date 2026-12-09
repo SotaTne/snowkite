@@ -9,6 +9,7 @@ use snowkite_state::StorageKind;
 /// One-shot global function registered in the V8 Startup Snapshot and invoked
 /// once per isolate to wire `dom-shim` + Web API extensions.
 pub(crate) const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
+pub(crate) const DECODE_HTML_HOOK: &str = "__snowkiteDecodeHtml";
 
 /// Initial page state passed to `bootstrapDom(core, initialPageState)` (`InitialPageState` in
 /// `js/dom-shim-bundle/src/globals.ts`).
@@ -28,9 +29,13 @@ impl InitialPageState {
         }
     }
 
-    pub(crate) fn string_entries(&self) -> [(&'static str, &str); 2] {
+    pub(crate) fn string_entries<'a>(
+        &'a self,
+        character_set: &'a str,
+    ) -> [(&'static str, &'a str); 3] {
         [
             ("pageUrl", &self.page_url),
+            ("characterSet", character_set),
             ("initialCookieString", &self.initial_cookie_string),
         ]
     }

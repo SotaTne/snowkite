@@ -10,12 +10,13 @@ import {
   type InitialPageState,
 } from "./globals.ts";
 import { installMatchMedia } from "./match-media.ts";
-import { installTextDecoder } from "./text-decoder.ts";
+import { installTextDecoder, setTextDecoderFactory } from "./text-decoder.ts";
 import { installTimers, type InvokeTimerHook } from "./timers.ts";
 import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
 import { installWindowGlobals } from "./window-globals.ts";
 import { installXmlHttpRequest } from "./xhr.ts";
 
+const DECODE_HTML_HOOK = "__snowkiteDecodeHtml";
 const BOOTSTRAP_HOOK = "__snowkiteBootstrapDom";
 
 const INTERNAL_BAG_KEYS = new Set([
@@ -61,13 +62,29 @@ function installDomShimGlobals(global: Record<string, unknown>, bag: DomShimBag)
   });
 }
 
-export function registerBootstrapHook(buildDom: BuildDom): void {
+export function registerBootstrapHook(
+  buildDom: BuildDom,
+  decodeHtmlBytes: (bytes: Uint8Array, contentType: string) => { html: string; charset: string },
+): void {
+  Object.defineProperty(globalThis, DECODE_HTML_HOOK, {
+    value: (
+      createTextDecoder: HostCore["createTextDecoder"],
+      bytes: Uint8Array,
+      contentType: string,
+    ) => {
+      setTextDecoderFactory(createTextDecoder);
+      return decodeHtmlBytes(bytes, contentType);
+    },
+    configurable: true,
+  });
+
   function bootstrapDom(core: HostCore, initialPageState: InitialPageState): SnowkiteRuntimeHooks {
     const global = globalThis as Record<string, unknown>;
     // One-shot hook: remove from `globalThis` immediately on entry.
     // The currently running `bootstrapDom` invocation continues uninterrupted,
     // while ensuring DOM initialization, error paths, and page scripts never observe it.
     delete global[BOOTSTRAP_HOOK];
+    delete global[DECODE_HTML_HOOK];
 
     // 1. Install Kitesurf's `dom-shim` globals (`document`, `window`, DOM classes).
     const bag = buildDom(core, initialPageState);
