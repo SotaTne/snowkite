@@ -113,12 +113,7 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "clearTimer", cb_clear_timer);
     bind_fn(scope, core_obj, "enqueueFetch", cb_enqueue_fetch);
     bind_fn(scope, core_obj, "consoleCall", cb_console_call);
-    bind_fn(
-        scope,
-        core_obj,
-        "createTextDecoder",
-        crate::text_decoder::cb_create_text_decoder,
-    );
+    bind_fn(scope, core_obj, "createTextDecoder", cb_create_text_decoder);
 
     bind_fn(
         scope,
@@ -937,6 +932,24 @@ fn cb_percent_encode_after_encoding(
     let encoded =
         kitesurf_core::ks_percent_encode_after_encoding(&encoding, &input, set, space_as_plus);
     set_string(scope, &mut rv, &encoded);
+}
+pub(crate) fn cb_create_text_decoder(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let Some(label) = args.get(0).to_string(scope) else {
+        return;
+    };
+    let label = label.to_rust_string_lossy(scope);
+    let fatal = args.get(1).boolean_value(scope);
+    let ignore_bom = args.get(2).boolean_value(scope);
+    let Some((encoding, decode)) = crate::text_decoder::create(scope, &label, fatal, ignore_bom)
+    else {
+        return;
+    };
+    let pair = v8::Array::new_with_elements(scope, &[encoding.into(), decode.into()]);
+    rv.set(pair.into());
 }
 
 fn cb_pump_resource_messages(

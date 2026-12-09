@@ -10,25 +10,17 @@ struct Decoders {
     entries: HashMap<u32, (TextDecoder, v8::Weak<v8::Function>)>,
 }
 
-pub(crate) fn cb_create_text_decoder(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let Some(label) = args.get(0).to_string(scope) else {
-        return;
-    };
-    let label = label.to_rust_string_lossy(scope);
-    let fatal = args.get(1).boolean_value(scope);
-    let ignore_bom = args.get(2).boolean_value(scope);
-    let Some(decoder) = TextDecoder::new(&label, fatal, ignore_bom) else {
+pub(crate) fn create<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    label: &str,
+    fatal: bool,
+    ignore_bom: bool,
+) -> Option<(v8::Local<'s, v8::String>, v8::Local<'s, v8::Function>)> {
+    let Some(decoder) = TextDecoder::new(label, fatal, ignore_bom) else {
         throw_range_error(scope, "Unknown or unsupported text encoding");
-        return;
+        return None;
     };
-    let encoding = decoder.encoding().to_ascii_lowercase();
-    let Some(encoding) = v8::String::new(scope, &encoding) else {
-        return;
-    };
+    let encoding = v8::String::new(scope, &decoder.encoding().to_ascii_lowercase())?;
 
     if scope.get_slot::<Decoders>().is_none() {
         scope.set_slot(Decoders::default());
@@ -37,18 +29,15 @@ pub(crate) fn cb_create_text_decoder(
     let id = decoders.next_id;
     let Some(next_id) = id.checked_add(1) else {
         throw_range_error(scope, "Too many text decoders");
-        return;
+        return None;
     };
     decoders.next_id = next_id;
 
     let data = v8::Integer::new_from_unsigned(scope, id);
-    let Some(callback) = v8::Function::builder(cb_decode_text)
+    let callback = v8::Function::builder(cb_decode_text)
         .data(data.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    else {
-        return;
-    };
+        .build(scope)?;
     // The JS wrapper keeps the decode callback alive. V8 removes the native state when it dies.
     let handle = v8::Weak::with_finalizer(
         scope,
@@ -65,8 +54,7 @@ pub(crate) fn cb_create_text_decoder(
         .entries
         .insert(id, (decoder, handle));
 
-    let pair = v8::Array::new_with_elements(scope, &[encoding.into(), callback.into()]);
-    rv.set(pair.into());
+    Some((encoding, callback))
 }
 
 fn cb_decode_text(
