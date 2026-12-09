@@ -2,7 +2,9 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
+use crate::error::{throw_range_error, throw_type_error};
 use crate::host_callbacks::HostCallbacksHandle;
+use crate::text_decoder::{self, TextDecodeError};
 use crate::value::JsValue;
 
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
@@ -114,6 +116,7 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "enqueueFetch", cb_enqueue_fetch);
     bind_fn(scope, core_obj, "consoleCall", cb_console_call);
     bind_fn(scope, core_obj, "createTextDecoder", cb_create_text_decoder);
+    bind_fn(scope, core_obj, "decodeText", cb_decode_text);
 
     core_obj
 }
@@ -913,7 +916,7 @@ fn cb_get_inline_property_value(
     );
 }
 
-pub(crate) fn cb_create_text_decoder(
+fn cb_create_text_decoder(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
@@ -924,12 +927,100 @@ pub(crate) fn cb_create_text_decoder(
     let label = label.to_rust_string_lossy(scope);
     let fatal = args.get(1).boolean_value(scope);
     let ignore_bom = args.get(2).boolean_value(scope);
-    let Some((encoding, decode)) = crate::text_decoder::create(scope, &label, fatal, ignore_bom)
-    else {
+    let Some((encoding, handle)) = text_decoder::create(scope, &label, fatal, ignore_bom) else {
         return;
     };
-    let pair = v8::Array::new_with_elements(scope, &[encoding.into(), decode.into()]);
+    let pair = v8::Array::new_with_elements(scope, &[encoding.into(), handle.into()]);
     rv.set(pair.into());
+}
+
+fn cb_decode_text(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let Ok(handle) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
+        throw_type_error(scope, "Invalid TextDecoder handle");
+        return;
+    };
+    let input = args.get(1);
+    if !input.is_undefined()
+        && !input.is_array_buffer_view()
+        && !input.is_array_buffer()
+        && !input.is_shared_array_buffer()
+    {
+        throw_type_error(scope, "Expected an ArrayBuffer or an ArrayBuffer view");
+        return;
+    }
+    let Some(stream) = text_decoder_stream_option(scope, args.get(2)) else {
+        return;
+    };
+    // Options getters may detach the buffer, so copy its current bytes afterward.
+    let Some(bytes) = text_decoder_bytes(scope, input, args.get(3)) else {
+        return;
+    };
+    match text_decoder::decode(scope, handle, &bytes, stream) {
+        Err(TextDecodeError::InvalidHandle) => {
+            throw_type_error(scope, "Invalid TextDecoder handle");
+        }
+        Ok(text) => match v8::String::new(scope, &text) {
+            Some(value) => rv.set(value.into()),
+            None => throw_range_error(scope, "Decoded text is too large"),
+        },
+        Err(TextDecodeError::MalformedInput) => {
+            throw_type_error(scope, "The input is invalid for the selected encoding");
+        }
+        Err(TextDecodeError::OutputTooLarge) => {
+            throw_range_error(scope, "Decoded text is too large");
+        }
+    }
+}
+
+fn text_decoder_stream_option(
+    scope: &mut v8::PinScope<'_, '_>,
+    options: v8::Local<v8::Value>,
+) -> Option<bool> {
+    if options.is_null_or_undefined() {
+        return Some(false);
+    }
+    let Ok(options) = v8::Local::<v8::Object>::try_from(options) else {
+        throw_type_error(scope, "TextDecoder options must be an object");
+        return None;
+    };
+    let key = v8::String::new(scope, "stream")?;
+    Some(options.get(scope, key.into())?.boolean_value(scope))
+}
+
+fn text_decoder_bytes(
+    scope: &mut v8::PinScope<'_, '_>,
+    input: v8::Local<v8::Value>,
+    view_constructor: v8::Local<v8::Value>,
+) -> Option<Vec<u8>> {
+    if input.is_undefined()
+        || v8::Local::<v8::ArrayBuffer>::try_from(input).is_ok_and(|buffer| buffer.was_detached())
+    {
+        return Some(Vec::new());
+    }
+    let view = if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(input) {
+        view
+    } else {
+        // Use the cached Uint8Array constructor for both kinds of buffer. V8's
+        // Rust typed-array constructor only accepts a non-shared ArrayBuffer.
+        let constructor = v8::Local::<v8::Function>::try_from(view_constructor).ok()?;
+        let view = constructor.new_instance(scope, &[input])?;
+        v8::Local::<v8::ArrayBufferView>::try_from(v8::Local::<v8::Value>::from(view)).ok()?
+    };
+
+    let mut bytes = Vec::new();
+    let len = view.byte_length();
+    if bytes.try_reserve_exact(len).is_err() {
+        throw_range_error(scope, "Text decoder input is too large");
+        return None;
+    }
+    bytes.resize(len, 0);
+    let copied = view.copy_contents(&mut bytes);
+    bytes.truncate(copied);
+    Some(bytes)
 }
 
 fn cb_pump_resource_messages(

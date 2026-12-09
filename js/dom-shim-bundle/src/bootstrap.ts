@@ -10,7 +10,7 @@ import {
   type InitialPageState,
 } from "./globals.ts";
 import { installMatchMedia } from "./match-media.ts";
-import { installTextDecoder, setTextDecoderFactory } from "./text-decoder.ts";
+import { installTextDecoder, setTextDecoderHost } from "./text-decoder.ts";
 import { installTimers, type InvokeTimerHook } from "./timers.ts";
 import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
 import { installWindowGlobals } from "./window-globals.ts";
@@ -68,11 +68,11 @@ export function registerBootstrapHook(
 ): void {
   Object.defineProperty(globalThis, DECODE_HTML_HOOK, {
     value: (
-      createTextDecoder: HostCore["createTextDecoder"],
+      core: HostCore,
       bytes: Uint8Array,
       contentType: string,
     ) => {
-      setTextDecoderFactory(createTextDecoder);
+      setTextDecoderHost(core);
       return decodeHtmlBytes(bytes, contentType);
     },
     configurable: true,

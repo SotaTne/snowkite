@@ -112,7 +112,7 @@ impl JsRuntime {
         host: HostCallbacksHandle,
     ) -> Result<Self, EvalError> {
         let mut rt = Self::bind(V8Context::from_dom_shim_snapshot(), dom, host);
-        rt.bootstrap_page(initial_page_state, "UTF-8")?;
+        rt.bootstrap_page(initial_page_state, "UTF-8", None)?;
         Ok(rt)
     }
 
@@ -124,10 +124,16 @@ impl JsRuntime {
         host: HostCallbacksHandle,
     ) -> Result<(Self, String), EvalError> {
         let mut v8 = V8Context::from_dom_shim_snapshot();
-        let (html, character_set) = decode_html(&mut v8, bytes, content_type)?;
+        // Build the same private core object for HTML decoding and DOM bootstrap.
+        // The decoding hook uses only the callbacks that work before the DOM is bound.
+        let core = v8.with_scope(|tc| {
+            let core = bridge::create_core_object(tc);
+            Ok(v8::Global::new(tc, core))
+        })?;
+        let (html, character_set) = decode_html(&mut v8, &core, bytes, content_type)?;
         let dom = DomHandle::new(&html, &initial_page_state.page_url);
         let mut rt = Self::bind(v8, dom, host);
-        rt.bootstrap_page(initial_page_state, character_set)?;
+        rt.bootstrap_page(initial_page_state, character_set, Some(core))?;
         Ok((rt, html))
     }
 
@@ -135,9 +141,11 @@ impl JsRuntime {
         &mut self,
         state: &InitialPageState,
         character_set: &str,
+        core: Option<v8::Global<v8::Object>>,
     ) -> Result<(), EvalError> {
         self.bootstrap_dom_shim(
             BOOTSTRAP_HOOK,
+            core,
             &state.string_entries(character_set),
             &state.pair_entries(),
         )
@@ -209,6 +217,7 @@ impl JsRuntime {
     pub(crate) fn bootstrap_dom_shim(
         &mut self,
         fn_name: &str,
+        core: Option<v8::Global<v8::Object>>,
         string_entries: &[(&str, &str)],
         pair_list_entries: &[(&str, &[(String, String)])],
     ) -> Result<(), EvalError> {
@@ -221,7 +230,10 @@ impl JsRuntime {
             let func = v8::Local::<v8::Function>::try_from(val)
                 .map_err(|_| EvalError::message(format!("`{fn_name}` is not a function")))?;
 
-            let core_obj = bridge::create_core_object(tc);
+            let core_obj = match core {
+                Some(core) => v8::Local::new(tc, &core),
+                None => bridge::create_core_object(tc),
+            };
             let initial_page_state = new_initial_page_state(tc, string_entries, pair_list_entries)?;
 
             let ret = func
@@ -426,6 +438,7 @@ impl ResolvedCallArg<'_> {
 
 fn decode_html(
     context: &mut V8Context,
+    core: &v8::Global<v8::Object>,
     bytes: Vec<u8>,
     content_type: &str,
 ) -> Result<(String, &'static str), EvalError> {
@@ -443,15 +456,14 @@ fn decode_html(
             .get(tc, key.into())
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
             .ok_or_else(|| EvalError::message("missing HTML decoder hook"))?;
-        let factory = v8::Function::new(tc, bridge::cb_create_text_decoder)
-            .ok_or_else(|| EvalError::message("failed to create TextDecoder factory"))?;
+        let core = v8::Local::new(tc, core);
         let bytes = bytes.to_hook_arg(tc)?;
         let content_type = v8_str(tc, content_type, "Content-Type")?;
         let result = hook
             .call(
                 tc,
                 global.into(),
-                &[factory.into(), bytes, content_type.into()],
+                &[core.into(), bytes, content_type.into()],
             )
             .ok_or_else(|| extract_exception(tc))?;
         let result = v8::Local::<v8::Object>::try_from(result)
