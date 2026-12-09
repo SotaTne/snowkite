@@ -1,0 +1,17 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Snowkite <snowkite@local>
+Date: Wed, 9 Dec 2026 19:26:00 +0000
+Subject: [PATCH] Expose URL query encoding to native hosts
+
+diff --git a/src/lib.rs b/src/lib.rs
+index 2958c41..70b81a9 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -54,5 +54,7 @@ mod native_api;
+ pub use dom::scan::DocScanner;
+ #[cfg(feature = "native-host")]
+ pub use style::cssom::ks_get_property_value as get_inline_property_value;
++#[cfg(feature = "native-host")]
++pub use text_encoding::ks_percent_encode_after_encoding;
+
+ type HandleMap<K, V> = rustc_hash::FxHashMap<K, V>;

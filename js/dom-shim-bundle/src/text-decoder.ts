@@ -63,7 +63,6 @@ export function setTextDecoderFactory(factory: HostCore["createTextDecoder"]): v
   createDecoder = factory;
 }
 
-export function installTextDecoder({ core, global }: BootstrapContext): void {
-  setTextDecoderFactory(core.createTextDecoder);
+export function installTextDecoder({ global }: BootstrapContext): void {
   defineGlobals(global, { TextDecoder }, { enumerable: false });
 }

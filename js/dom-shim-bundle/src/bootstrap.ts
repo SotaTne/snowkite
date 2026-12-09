@@ -85,6 +85,7 @@ export function registerBootstrapHook(
     // while ensuring DOM initialization, error paths, and page scripts never observe it.
     delete global[BOOTSTRAP_HOOK];
     delete global[DECODE_HTML_HOOK];
+    setTextDecoderFactory(core.createTextDecoder);
 
     // 1. Install Kitesurf's `dom-shim` globals (`document`, `window`, DOM classes).
     const bag = buildDom(core, initialPageState);

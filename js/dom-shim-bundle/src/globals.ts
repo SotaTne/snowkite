@@ -36,6 +36,12 @@ export interface HostCore {
   consoleCall?: (kind: string, ...args: unknown[]) => void;
   matchMedia?: (query: string) => boolean;
   createTextDecoder: (label: string, fatal: boolean, ignoreBOM: boolean) => [string, DecodeText];
+  percentEncodeAfterEncoding: (
+    encoding: string,
+    input: string,
+    set: number,
+    spaceAsPlus: boolean,
+  ) => string;
   computedStyle: (id: number, pseudo?: string) => ComputedStyleProperty[] | null;
   computedStyleValue: (id: number, name: string) => string | null;
   getInlinePropertyValue: (css: string, name: string) => string;

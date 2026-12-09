@@ -51,6 +51,23 @@ if (typeof g.TextEncoder !== "function") {
 }
 
 if (typeof g.URLSearchParams !== "function") {
+  function decodeFormComponent(value: string): string {
+    const input = value.replace(/\+/g, " ");
+    try {
+      return decodeURIComponent(input);
+    } catch {
+      // URLSearchParams tolerates invalid escapes and replaces invalid UTF-8.
+      const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
+      return input.replace(/(?:%[0-9a-f]{2})+/gi, (escapes) => {
+        const bytes = new Uint8Array(escapes.length / 3);
+        for (let i = 0; i < bytes.length; i++) {
+          bytes[i] = parseInt(escapes.slice(i * 3 + 1, i * 3 + 3), 16);
+        }
+        return decoder.decode(bytes);
+      });
+    }
+  }
+
   class SimpleURLSearchParams {
     #pairs: [string, string][] = [];
     constructor(init?: string | Record<string, string> | Iterable<[string, string]>) {
@@ -61,10 +78,7 @@ if (typeof g.URLSearchParams !== "function") {
             const idx = part.indexOf("=");
             const k = idx >= 0 ? part.slice(0, idx) : part;
             const v = idx >= 0 ? part.slice(idx + 1) : "";
-            this.#pairs.push([
-              decodeURIComponent(k.replace(/\+/g, " ")),
-              decodeURIComponent(v.replace(/\+/g, " ")),
-            ]);
+            this.#pairs.push([decodeFormComponent(k), decodeFormComponent(v)]);
           }
         }
       } else if (init && typeof init === "object") {
