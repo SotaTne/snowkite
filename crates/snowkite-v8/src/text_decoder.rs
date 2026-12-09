@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use kitesurf_core::{TextDecodeError, TextDecoder};
+mod codec;
+
+use self::codec::{TextDecodeError, TextDecoder};
 
 #[derive(Default)]
 struct Decoders {
