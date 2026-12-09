@@ -443,7 +443,7 @@ fn decode_html(
             .get(tc, key.into())
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
             .ok_or_else(|| EvalError::message("missing HTML decoder hook"))?;
-        let factory = v8::Function::new(tc, crate::text_decoder::cb_create_text_decoder)
+        let factory = v8::Function::new(tc, bridge::cb_create_text_decoder)
             .ok_or_else(|| EvalError::message("failed to create TextDecoder factory"))?;
         let bytes = bytes.to_hook_arg(tc)?;
         let content_type = v8_str(tc, content_type, "Content-Type")?;
