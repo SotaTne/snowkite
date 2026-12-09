@@ -113,6 +113,12 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "clearTimer", cb_clear_timer);
     bind_fn(scope, core_obj, "enqueueFetch", cb_enqueue_fetch);
     bind_fn(scope, core_obj, "consoleCall", cb_console_call);
+    bind_fn(
+        scope,
+        core_obj,
+        "createTextDecoder",
+        crate::text_decoder::create,
+    );
 
     core_obj
 }

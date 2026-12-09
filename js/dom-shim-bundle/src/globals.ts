@@ -7,6 +7,14 @@ export interface InitialPageState {
   initialSessionStorage?: ReadonlyArray<readonly [string, string]>;
 }
 
+export type TextDecoderInput = BufferSource | SharedArrayBuffer;
+
+export type DecodeText = (
+  input: TextDecoderInput | undefined,
+  options: Partial<TextDecoderDecodeOptions> | undefined,
+  viewConstructor: Uint8ArrayConstructor,
+) => string;
+
 interface ComputedStyleProperty {
   name: string;
   value: string;
@@ -26,6 +34,7 @@ export interface HostCore {
   ) => number;
   consoleCall?: (kind: string, ...args: unknown[]) => void;
   matchMedia?: (query: string) => boolean;
+  createTextDecoder: (label: string, fatal: boolean, ignoreBOM: boolean) => [string, DecodeText];
   computedStyle: (id: number, pseudo?: string) => ComputedStyleProperty[] | null;
   computedStyleValue: (id: number, name: string) => string | null;
   getInlinePropertyValue: (css: string, name: string) => string;
