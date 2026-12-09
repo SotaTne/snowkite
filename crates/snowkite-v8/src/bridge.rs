@@ -117,7 +117,7 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
         scope,
         core_obj,
         "createTextDecoder",
-        crate::text_decoder::create,
+        crate::text_decoder::cb_create_text_decoder,
     );
 
     bind_fn(

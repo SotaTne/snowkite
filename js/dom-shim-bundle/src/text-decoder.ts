@@ -1,15 +1,18 @@
+import type { TextDecoder as WorkerdTextDecoder } from "@cloudflare/workers-types";
+
 import {
   defineGlobals,
   type BootstrapContext,
   type DecodeText,
   type HostCore,
   type TextDecoderInput,
+  type TextDecodeOptions,
 } from "./globals.ts";
 
 const viewConstructor = Uint8Array;
 let createDecoder: HostCore["createTextDecoder"];
 
-class TextDecoder {
+class TextDecoder implements WorkerdTextDecoder {
   #decode: DecodeText;
   #encoding: string;
   #fatal: boolean;
@@ -41,7 +44,7 @@ class TextDecoder {
 
   decode(
     input: TextDecoderInput | undefined = undefined,
-    options?: Partial<TextDecoderDecodeOptions>,
+    options?: TextDecodeOptions,
   ): string {
     return this.#decode(input, options, viewConstructor);
   }
