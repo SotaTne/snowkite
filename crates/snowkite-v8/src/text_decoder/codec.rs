@@ -1,16 +1,13 @@
 use encoding_rs::Encoding;
 
+use super::TextDecodeError;
+
 /// Stateful decoder for the Encoding Standard's TextDecoder API.
 pub(super) struct TextDecoder {
     encoding: &'static Encoding,
     decoder: Option<encoding_rs::Decoder>,
     fatal: bool,
     ignore_bom: bool,
-}
-
-pub(super) enum TextDecodeError {
-    MalformedInput,
-    OutputTooLarge,
 }
 
 impl TextDecoder {

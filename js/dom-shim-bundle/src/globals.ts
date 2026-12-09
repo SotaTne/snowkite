@@ -13,12 +13,6 @@ type WorkerdDecodeArgs = Parameters<WorkerdTextDecoder["decode"]>;
 export type TextDecoderInput = NonNullable<WorkerdDecodeArgs[0]> | SharedArrayBuffer;
 export type TextDecodeOptions = Partial<NonNullable<WorkerdDecodeArgs[1]>>;
 
-export type DecodeText = (
-  input: TextDecoderInput | undefined,
-  options: TextDecodeOptions | undefined,
-  viewConstructor: Uint8ArrayConstructor,
-) => string;
-
 interface ComputedStyleProperty {
   name: string;
   value: string;
@@ -38,7 +32,13 @@ export interface HostCore {
   ) => number;
   consoleCall?: (kind: string, ...args: unknown[]) => void;
   matchMedia?: (query: string) => boolean;
-  createTextDecoder: (label: string, fatal: boolean, ignoreBOM: boolean) => [string, DecodeText];
+  createTextDecoder: (label: string, fatal: boolean, ignoreBOM: boolean) => [string, object];
+  decodeText: (
+    handle: object,
+    input: TextDecoderInput | undefined,
+    options: TextDecodeOptions | undefined,
+    viewConstructor: Uint8ArrayConstructor,
+  ) => string;
   computedStyle: (id: number, pseudo?: string) => ComputedStyleProperty[] | null;
   computedStyleValue: (id: number, name: string) => string | null;
   getInlinePropertyValue: (css: string, name: string) => string;
