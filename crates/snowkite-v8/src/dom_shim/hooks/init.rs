@@ -2,49 +2,27 @@ use crate::dom_shim::InitialPageState;
 use crate::v8_context::V8Context;
 use crate::EvalError;
 
-use super::call;
 use super::conv::{FromHookReturn, ToHookArg};
 use super::page::PageHookHandles;
 
 const INIT_HOOKS_GLOBAL: &str = "__snowkiteInitHooks";
 
-const DECODE_HTML: &str = "decodeHtml";
-const INITIALIZE_PAGE: &str = "initializePage";
+declare_hooks! {
+    pub(crate) struct InitHooks {
+        pub(crate) fn decode_html(
+            &self,
+            context: &mut V8Context,
+            core: &v8::Global<v8::Object>,
+            bytes: Vec<u8>,
+            content_type: &str,
+        ) -> Result<DecodedHtml, EvalError> as "decodeHtml";
 
-pub(crate) struct InitHooks {
-    receiver: v8::Global<v8::Object>,
-    decode_html: v8::Global<v8::Function>,
-    initialize_page: v8::Global<v8::Function>,
-}
-
-impl InitHooks {
-    pub(crate) fn decode_html(
-        &self,
-        context: &mut V8Context,
-        core: &v8::Global<v8::Object>,
-        bytes: Vec<u8>,
-        content_type: &str,
-    ) -> Result<DecodedHtml, EvalError> {
-        call::invoke(
-            context,
-            &self.receiver,
-            &self.decode_html,
-            (core, bytes, content_type),
-        )
-    }
-
-    pub(crate) fn initialize_page(
-        self,
-        context: &mut V8Context,
-        core: &v8::Global<v8::Object>,
-        state: PageInitState<'_>,
-    ) -> Result<PageHookHandles, EvalError> {
-        call::invoke(
-            context,
-            &self.receiver,
-            &self.initialize_page,
-            (core, state),
-        )
+        pub(crate) fn initialize_page(
+            &self,
+            context: &mut V8Context,
+            core: &v8::Global<v8::Object>,
+            state: PageInitState<'_>,
+        ) -> Result<PageHookHandles, EvalError> as "initializePage";
     }
 }
 
@@ -63,13 +41,7 @@ pub(crate) fn take_init_hooks(context: &mut V8Context) -> Result<InitHooks, Eval
                 "could not remove {INIT_HOOKS_GLOBAL}"
             )));
         }
-        let contract = stringify!(InitHooks);
-        let object = call::hook_object(scope, value, contract, &[DECODE_HTML, INITIALIZE_PAGE])?;
-        Ok(InitHooks {
-            receiver: v8::Global::new(scope, object),
-            decode_html: call::capture(scope, object, contract, DECODE_HTML)?,
-            initialize_page: call::capture(scope, object, contract, INITIALIZE_PAGE)?,
-        })
+        InitHooks::from_hook_return(scope, value)
     })
 }
 

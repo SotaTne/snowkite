@@ -6,6 +6,38 @@ mod conv;
 
 macro_rules! declare_hooks {
     (
+        $vis:vis struct $handles:ident {
+            $(
+                $(#[$meta:meta])*
+                $method_vis:vis fn $method:ident(
+                    &$this:ident,
+                    $context:ident: &mut V8Context
+                    $(, $arg:ident: $arg_ty:ty)* $(,)?
+                ) -> Result<$ret:ty, EvalError> as $js_name:literal;
+            )*
+        }
+    ) => {
+        declare_hooks!(@capture $vis $handles, $handles; $($method as $js_name;)*);
+
+        impl $handles {
+            $(
+                $(#[$meta])*
+                $method_vis fn $method(
+                    &$this,
+                    $context: &mut V8Context,
+                    $($arg: $arg_ty),*
+                ) -> Result<$ret, EvalError> {
+                    super::call::invoke(
+                        $context,
+                        &$this.receiver,
+                        &$this.$method,
+                        ($($arg,)*),
+                    )
+                }
+            )*
+        }
+    };
+    (
         handles: $handles_vis:vis $handles:ident;
 
         impl $view:ident<'_> {
@@ -17,24 +49,7 @@ macro_rules! declare_hooks {
             )*
         }
     ) => {
-        $handles_vis struct $handles {
-            receiver: v8::Global<v8::Object>,
-            $($method: v8::Global<v8::Function>,)*
-        }
-
-        impl super::conv::FromHookReturn for $handles {
-            fn from_hook_return<'s>(
-                scope: &mut v8::PinScope<'s, '_>,
-                value: v8::Local<'s, v8::Value>,
-            ) -> Result<Self, EvalError> {
-                let contract = stringify!($view);
-                let object = super::call::hook_object(scope, value, contract, &[$($js_name),*])?;
-                Ok(Self {
-                    receiver: v8::Global::new(scope, object),
-                    $($method: super::call::capture(scope, object, contract, $js_name)?,)*
-                })
-            }
-        }
+        declare_hooks!(@capture $handles_vis $handles, $view; $($method as $js_name;)*);
 
         impl $view<'_> {
             $(
@@ -53,6 +68,27 @@ macro_rules! declare_hooks {
                         .map(Option::unwrap_or_default)
                 }
             )*
+        }
+    };
+
+    (@capture $vis:vis $handles:ident, $contract:ident; $($method:ident as $js_name:literal;)*) => {
+        $vis struct $handles {
+            receiver: v8::Global<v8::Object>,
+            $($method: v8::Global<v8::Function>,)*
+        }
+
+        impl super::conv::FromHookReturn for $handles {
+            fn from_hook_return<'s>(
+                scope: &mut v8::PinScope<'s, '_>,
+                value: v8::Local<'s, v8::Value>,
+            ) -> Result<Self, EvalError> {
+                let contract = stringify!($contract);
+                let object = super::call::hook_object(scope, value, contract, &[$($js_name),*])?;
+                Ok(Self {
+                    receiver: v8::Global::new(scope, object),
+                    $($method: super::call::capture(scope, object, contract, $js_name)?,)*
+                })
+            }
         }
     };
 }
