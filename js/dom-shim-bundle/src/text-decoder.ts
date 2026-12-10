@@ -7,8 +7,10 @@ import {
   type TextDecoderInput,
 } from "./globals.ts";
 
+export type TextDecoderHost = Pick<HostCore, "textEncodingName" | "decodeText">;
+
 const viewConstructor = Uint8Array;
-let host: Pick<HostCore, "textEncodingName" | "decodeText">;
+let host: TextDecoderHost;
 let nextId = 0;
 
 class TextDecoder implements WorkerdTextDecoder {
@@ -69,7 +71,10 @@ for (const name of ["encoding", "fatal", "ignoreBOM", "decode"]) {
 // The vendored DOM shim captures the class while building the startup snapshot.
 defineGlobals(globalThis as Record<string, unknown>, { TextDecoder }, { enumerable: false });
 
-export function installTextDecoder({ core, global }: BootstrapContext): void {
+export function configureTextDecoder(core: TextDecoderHost): void {
   host = core;
+}
+
+export function installTextDecoder({ global }: BootstrapContext): void {
   defineGlobals(global, { TextDecoder }, { enumerable: false });
 }

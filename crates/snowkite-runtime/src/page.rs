@@ -56,17 +56,37 @@ impl Page {
         html: &str,
         state: &S,
     ) -> RuntimeResult<Self> {
+        let initial_page_state = Self::initial_page_state(&url, state)?;
+        Self::init_with_initial_state(url, html, &initial_page_state)
+    }
+
+    pub(crate) fn init_with_html_bytes<S: StateProvider>(
+        url: Url,
+        bytes: Vec<u8>,
+        content_type: &str,
+        state: &S,
+    ) -> RuntimeResult<(Self, String)> {
+        let initial_page_state = Self::initial_page_state(&url, state)?;
+        let host = PageHost::new_handle();
+        let (runtime, html) =
+            JsRuntime::with_html_bytes(bytes, content_type, &initial_page_state, host.clone())?;
+        Ok((Self { url, runtime, host }, html))
+    }
+
+    fn initial_page_state<S: StateProvider>(
+        url: &Url,
+        state: &S,
+    ) -> RuntimeResult<InitialPageState> {
         let origin = url.origin().ascii_serialization();
-        let initial_cookie_string = document_cookie_string(state.cookies(), &url)?;
+        let initial_cookie_string = document_cookie_string(state.cookies(), url)?;
         let initial_local_storage = state.storage().entries(StorageKind::Local, &origin)?;
         let initial_session_storage = state.storage().entries(StorageKind::Session, &origin)?;
-        let initial_page_state = InitialPageState {
+        Ok(InitialPageState {
             page_url: url.to_string(),
             initial_cookie_string,
             initial_local_storage,
             initial_session_storage,
-        };
-        Self::init_with_initial_state(url, html, &initial_page_state)
+        })
     }
 
     fn init_with_initial_state(

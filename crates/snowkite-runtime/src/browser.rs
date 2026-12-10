@@ -1,7 +1,7 @@
 //! High-level [`Browser`] driving HTTP navigation, cookie state, and [`Page`] creation
 //! over pluggable [`StateProvider`] and [`HttpTransport`] implementations.
 
-use snowkite_io::{HttpRequest, HttpTransport, StatusCode};
+use snowkite_io::{HttpRequest, HttpResponse, HttpTransport};
 use snowkite_state::{CookieStore, StateProvider};
 use url::Url;
 
@@ -16,16 +16,9 @@ pub const MAX_REDIRECT_HOPS: usize = 20;
 /// Final outcome of [`walk_redirects`].
 pub(crate) struct WalkResult {
     pub final_url: Url,
-    pub status: StatusCode,
-    pub body: String,
+    pub response: HttpResponse,
     #[allow(dead_code)]
     pub hops: usize,
-}
-
-impl WalkResult {
-    pub(crate) fn is_success(&self) -> bool {
-        self.status.is_success()
-    }
 }
 
 /// Stateless-core browser session parameterized by any [`StateProvider`] and [`HttpTransport`].
@@ -71,25 +64,35 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
     ) -> RuntimeResult<Page> {
         let target = Url::parse(url)?;
         let walk = walk_redirects(target, self.state.cookies_mut(), &self.transport).await?;
-        self.boot_html(walk.final_url, &walk.body, init_script)
-            .await
+        let content_type = walk
+            .response
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map_or("", |(_, value)| value.as_str());
+        let (page, html) = Page::init_with_html_bytes(
+            walk.final_url,
+            walk.response.body,
+            content_type,
+            &self.state,
+        )?;
+        self.run_scripts(page, &html, init_script).await
     }
 
     /// Boot a live [`Page`] from raw `html` associated with `base_url` and execute
     /// classic `<script>` elements in HTML order.
     pub async fn load_html(&mut self, base_url: &str, html: &str) -> RuntimeResult<Page> {
         let target = Url::parse(base_url)?;
-        self.boot_html(target, html, None).await
+        let page = Page::init_with_state(target, html, &self.state)?;
+        self.run_scripts(page, html, None).await
     }
 
-    async fn boot_html(
+    async fn run_scripts(
         &mut self,
-        base_url: Url,
+        mut page: Page,
         html: &str,
         init_script: Option<&str>,
     ) -> RuntimeResult<Page> {
-        let mut page = Page::init_with_state(base_url, html, &self.state)?;
-
         if let Some(script) = init_script {
             page.eval_to_string(script)?;
         }
@@ -104,9 +107,12 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
                     let fetched =
                         walk_redirects(script_url, self.state.cookies_mut(), &self.transport)
                             .await?;
-                    if fetched.is_success() && !fetched.body.trim().is_empty() {
-                        page.refresh_cookie_string(&self.state)?;
-                        page.eval_to_string(&fetched.body)?;
+                    if fetched.response.is_success() {
+                        let body = String::from_utf8_lossy(&fetched.response.body);
+                        if !body.trim().is_empty() {
+                            page.refresh_cookie_string(&self.state)?;
+                            page.eval_to_string(&body)?;
+                        }
                     }
                 }
             }
@@ -149,8 +155,7 @@ pub(crate) async fn walk_redirects<T: HttpTransport>(
 
         return Ok(WalkResult {
             final_url: current,
-            status: resp.status,
-            body: resp.text_lossy(),
+            response: resp,
             hops,
         });
     }
@@ -166,7 +171,7 @@ mod tests {
     use std::future::{ready, Ready};
     use std::sync::{Arc, Mutex};
 
-    use snowkite_io::{HttpError, HttpResponse};
+    use snowkite_io::{HttpError, StatusCode};
     use snowkite_state_std::MemoryStateProvider;
 
     use super::*;
@@ -199,6 +204,65 @@ mod tests {
             set_cookies: set_cookies.into_iter().map(str::to_owned).collect(),
             location: location.map(str::to_owned),
             body: body.as_bytes().to_vec(),
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_decodes_document_before_parsing_dom_and_inline_scripts() {
+        let transport = SyncMockTransport(|req: HttpRequest| {
+            let (content_type, body): (&str, &[u8]) = match req.url.path() {
+                "/header" => (
+                    "text/html; charset=iso-8859-1",
+                    b"<meta charset=utf-8><p id=result>\x80</p><script>globalThis.result = '\x80'</script>",
+                ),
+                "/meta" => (
+                    "text/html; charset=unknown",
+                    b"<meta charset=shift_jis><p id=result>\x82\xa0</p><script>globalThis.result = '\x82\xa0'</script>",
+                ),
+                "/bom" => (
+                    "text/html; charset=windows-1252",
+                    b"\xef\xbb\xbf\xef\xbb\xbf<body id=result><script>globalThis.result = '\xe2\x82\xac'</script>",
+                ),
+                "/default" => (
+                    "text/html",
+                    b"<p id=result>\xe2\x82\xac</p><script>globalThis.result = '\xe2\x82\xac'</script>",
+                ),
+                _ => unreachable!(),
+            };
+            let mut response = text_response(StatusCode::OK, None, vec![], "");
+            response
+                .headers
+                .push(("Content-Type".into(), content_type.into()));
+            response.body = body.to_vec();
+            Ok(response)
+        });
+        let mut browser = Browser::new(MemoryStateProvider::new(), transport);
+
+        for (path, expected) in [
+            ("header", "windows-1252|€|€|undefined"),
+            ("meta", "Shift_JIS|あ|あ|undefined"),
+            ("bom", "UTF-8|\u{feff}|€|undefined"),
+            ("default", "UTF-8|€|€|undefined"),
+        ] {
+            let mut page = browser
+                .goto(&format!("https://example.com/{path}"))
+                .await
+                .unwrap();
+            assert_eq!(
+                page.eval_to_string(
+                    r#"
+                    const resultNode = document.getElementById("result") ?? document.body;
+                    [
+                      document.characterSet,
+                      resultNode.firstChild.nodeValue,
+                      globalThis.result,
+                      typeof __snowkiteDecodeHtml,
+                    ].join("|")
+                    "#,
+                )
+                .unwrap(),
+                expected,
+            );
         }
     }
 

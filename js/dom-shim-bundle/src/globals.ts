@@ -8,6 +8,7 @@ export type TextDecodeOptions = Partial<NonNullable<TextDecoderArgs[1]>>;
 
 export interface InitialPageState {
   pageUrl: string;
+  characterSet: string;
   initialCookieString?: string;
   initialLocalStorage?: ReadonlyArray<readonly [string, string]>;
   initialSessionStorage?: ReadonlyArray<readonly [string, string]>;
