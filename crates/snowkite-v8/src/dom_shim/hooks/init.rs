@@ -104,7 +104,28 @@ impl ToHookArg for PageInitState<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_callbacks::test_host;
     use crate::snapshot_gate::SnapshotKey;
+    use crate::JsRuntime;
+
+    #[test]
+    fn snapshot_init_hooks_decode_html_before_initializing_the_page() {
+        let state = InitialPageState::for_url("https://example.test/");
+        let bytes = b"<meta charset=shift_jis><p id=result>\x82\xa0</p>";
+        let (mut runtime, html) =
+            JsRuntime::with_html_bytes(bytes.to_vec(), "text/html", &state, test_host()).unwrap();
+
+        assert!(html.contains("<p id=result>あ</p>"));
+        assert_eq!(
+            runtime
+                .eval_to_string(
+                    r#"[document.characterSet, document.querySelector('#result').textContent,
+                         typeof globalThis.__snowkiteInitHooks].join('|')"#,
+                )
+                .unwrap(),
+            "Shift_JIS|あ|undefined"
+        );
+    }
 
     fn with_registered_hooks(source: &str) -> V8Context {
         let mut context = V8Context::new(v8::CreateParams::default(), SnapshotKey::Default);

@@ -76,6 +76,10 @@ macro_rules! declare_hooks {
     ) => {
         declare_hook_handles!($handles_vis $handles, $view; $($method as $js_name;)*);
 
+        // Every declared page hook needs a matching behavior check.
+        #[cfg(test)]
+        const ALL: &[tests::HookTest] = &[$(($js_name, tests::$method)),*];
+
         impl $view<'_> {
             $(
                 $(#[$meta])*
