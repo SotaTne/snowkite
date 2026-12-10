@@ -3744,6 +3744,7 @@ dependencies = [
 name = "snowkite-v8"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "kitesurf-core",
  "snowkite-state",
  "v8",

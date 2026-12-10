@@ -1,9 +1,14 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
 use crate::host_callbacks::HostCallbacksHandle;
+use crate::text_decoder::{self, DecodeError};
 use crate::value::JsValue;
+
+#[derive(Default)]
+pub(crate) struct TextDecoderStreams(HashMap<u32, (text_decoder::Decoder, v8::Weak<v8::Object>)>);
 
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
 /// by the isolate's type-safe `Rc<DomHandle>` slot.
@@ -113,6 +118,9 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "clearTimer", cb_clear_timer);
     bind_fn(scope, core_obj, "enqueueFetch", cb_enqueue_fetch);
     bind_fn(scope, core_obj, "consoleCall", cb_console_call);
+
+    bind_fn(scope, core_obj, "textEncodingName", cb_text_encoding_name);
+    bind_fn(scope, core_obj, "decodeText", cb_decode_text);
 
     core_obj
 }
@@ -912,6 +920,166 @@ fn cb_get_inline_property_value(
     );
 }
 
+fn cb_text_encoding_name(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let label = arg_string(scope, &args, 0);
+    if let Some(encoding) = text_decoder::encoding_name(&label) {
+        set_string(scope, &mut rv, &encoding);
+    } else {
+        rv.set_null();
+    }
+}
+
+fn cb_decode_text(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let (Ok(owner), Ok(id)) = (
+        v8::Local::<v8::Object>::try_from(args.get(0)),
+        v8::Local::<v8::Uint32>::try_from(args.get(1)),
+    ) else {
+        throw_type_error(scope, "Invalid TextDecoder instance");
+        return;
+    };
+    let id = id.value();
+    let fatal = args.get(3).boolean_value(scope);
+    let ignore_bom = args.get(4).boolean_value(scope);
+    let input = args.get(5);
+    if !input.is_undefined()
+        && !input.is_array_buffer_view()
+        && !input.is_array_buffer()
+        && !input.is_shared_array_buffer()
+    {
+        throw_type_error(scope, "Expected a buffer or a buffer view");
+        return;
+    }
+    let Some(stream) = text_decoder_stream_option(scope, args.get(6)) else {
+        return;
+    };
+    // Read the bytes after option getters run, as they may detach the buffer.
+    let Some(bytes) = text_decoder_bytes(scope, input, args.get(7)) else {
+        return;
+    };
+
+    let active = scope
+        .get_slot_mut::<TextDecoderStreams>()
+        .unwrap()
+        .0
+        .remove(&id);
+    let (mut decoder, lifetime) = match active {
+        Some((decoder, lifetime)) => (decoder, Some(lifetime)),
+        None => {
+            let label = arg_string(scope, &args, 2);
+            let Some(decoder) = text_decoder::Decoder::new(&label, ignore_bom) else {
+                throw_range_error(scope, "Unknown or unsupported text encoding");
+                return;
+            };
+            (decoder, None)
+        }
+    };
+    let result = decoder.decode(&bytes, !stream, fatal);
+
+    // A fatal error resets the stream, including any BOM or shift state.
+    // Tie an open stream to the lifetime of the public JS instance.
+    if stream && result.is_ok() {
+        let lifetime = lifetime.unwrap_or_else(|| {
+            v8::Weak::with_finalizer(
+                scope,
+                owner,
+                Box::new(move |isolate| {
+                    if let Some(streams) = isolate.get_slot_mut::<TextDecoderStreams>() {
+                        streams.0.remove(&id);
+                    }
+                }),
+            )
+        });
+        scope
+            .get_slot_mut::<TextDecoderStreams>()
+            .unwrap()
+            .0
+            .insert(id, (decoder, lifetime));
+    }
+
+    match result {
+        Ok(text) => {
+            if let Some(text) = v8::String::new(scope, &text) {
+                rv.set(text.into());
+            } else {
+                throw_range_error(scope, "Decoded text is too large");
+            }
+        }
+        Err(DecodeError::MalformedInput) => {
+            throw_type_error(scope, "The input is invalid for the selected encoding");
+        }
+        Err(DecodeError::OutputTooLarge) => {
+            throw_range_error(scope, "Decoded text is too large");
+        }
+    }
+}
+
+fn text_decoder_stream_option(
+    scope: &mut v8::PinScope<'_, '_>,
+    options: v8::Local<v8::Value>,
+) -> Option<bool> {
+    if options.is_null_or_undefined() {
+        return Some(false);
+    }
+    let Ok(options) = v8::Local::<v8::Object>::try_from(options) else {
+        throw_type_error(scope, "TextDecoder options must be an object");
+        return None;
+    };
+    let key = v8::String::new(scope, "stream")?;
+    Some(options.get(scope, key.into())?.boolean_value(scope))
+}
+
+fn text_decoder_bytes(
+    scope: &mut v8::PinScope<'_, '_>,
+    input: v8::Local<v8::Value>,
+    view_constructor: v8::Local<v8::Value>,
+) -> Option<Vec<u8>> {
+    if input.is_undefined()
+        || v8::Local::<v8::ArrayBuffer>::try_from(input).is_ok_and(|buffer| buffer.was_detached())
+    {
+        return Some(Vec::new());
+    }
+    let view = if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(input) {
+        view
+    } else {
+        // The Rust typed-array constructor only accepts non-shared buffers.
+        let constructor = v8::Local::<v8::Function>::try_from(view_constructor).ok()?;
+        let view = constructor.new_instance(scope, &[input])?;
+        v8::Local::<v8::ArrayBufferView>::try_from(v8::Local::<v8::Value>::from(view)).ok()?
+    };
+    let mut bytes = Vec::new();
+    let len = view.byte_length();
+    if bytes.try_reserve_exact(len).is_err() {
+        throw_range_error(scope, "TextDecoder input is too large");
+        return None;
+    }
+    bytes.resize(len, 0);
+    let copied = view.copy_contents(&mut bytes);
+    bytes.truncate(copied);
+    Some(bytes)
+}
+
+fn throw_type_error(scope: &mut v8::PinScope<'_, '_>, message: &str) {
+    if let Some(message) = v8::String::new(scope, message) {
+        let error = v8::Exception::type_error(scope, message);
+        scope.throw_exception(error);
+    }
+}
+
+fn throw_range_error(scope: &mut v8::PinScope<'_, '_>, message: &str) {
+    if let Some(message) = v8::String::new(scope, message) {
+        let error = v8::Exception::range_error(scope, message);
+        scope.throw_exception(error);
+    }
+}
+
 fn cb_pump_resource_messages(
     scope: &mut v8::PinScope<'_, '_>,
     _args: v8::FunctionCallbackArguments<'_>,
@@ -941,6 +1109,7 @@ fn cb_apply_ops(
 
 #[cfg(test)]
 mod tests {
+    use super::TextDecoderStreams;
     use crate::host_callbacks::test_host;
     use crate::{DomHandle, InitialPageState, JsRuntime};
 
@@ -1030,5 +1199,50 @@ mod tests {
             .unwrap();
 
         assert_eq!(out, r#"<span class="tag">new</span>"#);
+    }
+    #[test]
+    fn text_decoder_retains_only_open_streams() {
+        let dom = DomHandle::new("", "https://encoding.test/");
+        let state = InitialPageState::for_url(dom.base_url());
+        let mut rt = JsRuntime::with_dom_shim(dom, &state, test_host()).unwrap();
+        rt.eval_to_string(
+            r#"
+            const japanese = new TextDecoder("shift_jis");
+            const utf8 = new TextDecoder();
+            japanese.decode(Uint8Array.of(0x82), { stream: true });
+            utf8.decode(Uint8Array.of(0xe2, 0x82), { stream: true });
+            const oneShot = new TextDecoder();
+            oneShot.decode(Uint8Array.of(0x61));
+            let abandoned = new TextDecoder();
+            abandoned.decode(Uint8Array.of(0xe2), { stream: true });
+            "#,
+        )
+        .unwrap();
+
+        rt.with_scope(|scope| {
+            assert_eq!(scope.get_slot::<TextDecoderStreams>().unwrap().0.len(), 3);
+            Ok(())
+        })
+        .unwrap();
+        rt.eval_to_string("abandoned = null").unwrap();
+        rt.with_scope(|scope| {
+            scope.low_memory_notification();
+            assert_eq!(scope.get_slot::<TextDecoderStreams>().unwrap().0.len(), 2);
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            rt.eval_to_string(
+                "japanese.decode(Uint8Array.of(0xa0)) + utf8.decode(Uint8Array.of(0xac))"
+            )
+            .unwrap(),
+            "あ€",
+        );
+        rt.with_scope(|scope| {
+            assert!(scope.get_slot::<TextDecoderStreams>().unwrap().0.is_empty());
+            Ok(())
+        })
+        .unwrap();
     }
 }

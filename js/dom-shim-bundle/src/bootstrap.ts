@@ -10,6 +10,7 @@ import {
   type InitialPageState,
 } from "./globals.ts";
 import { installMatchMedia } from "./match-media.ts";
+import { installTextDecoder } from "./text-decoder.ts";
 import { installTimers, type InvokeTimerHook } from "./timers.ts";
 import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
 import { installWindowGlobals } from "./window-globals.ts";
@@ -74,6 +75,7 @@ export function registerBootstrapHook(buildDom: BuildDom): void {
 
     // 2. Compose Snowkite Web API extensions via the unified `BootstrapContext`.
     const ctx: BootstrapContext = { global, core, initialPageState };
+    installTextDecoder(ctx);
     installWindowGlobals(ctx);
     installMatchMedia(ctx);
     const fetchHooks = installFetch(ctx);

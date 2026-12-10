@@ -1,5 +1,11 @@
 // Shared bootstrap context and global-property installer for Snowkite's Web API modules.
 
+import type { TextDecoder as WorkerdTextDecoder } from "@cloudflare/workers-types";
+
+type TextDecoderArgs = Parameters<WorkerdTextDecoder["decode"]>;
+export type TextDecoderInput = TextDecoderArgs[0] | SharedArrayBuffer;
+export type TextDecodeOptions = Partial<NonNullable<TextDecoderArgs[1]>>;
+
 export interface InitialPageState {
   pageUrl: string;
   initialCookieString?: string;
@@ -29,6 +35,17 @@ export interface HostCore {
   computedStyle: (id: number, pseudo?: string) => ComputedStyleProperty[] | null;
   computedStyleValue: (id: number, name: string) => string | null;
   getInlinePropertyValue: (css: string, name: string) => string;
+  textEncodingName(label: string): string | null;
+  decodeText(
+    owner: object,
+    id: number,
+    encoding: string,
+    fatal: boolean,
+    ignoreBOM: boolean,
+    input: TextDecoderInput,
+    options: TextDecodeOptions | undefined,
+    viewConstructor: Uint8ArrayConstructor,
+  ): string;
   [key: string]: unknown;
 }
 
