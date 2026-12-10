@@ -1,25 +1,31 @@
-//! Single loaded browser page combining its URL, DOM, and V8 `JsRuntime`.
+//! Single loaded browser page combining its URL with a V8 `JsRuntime` that
+//! runs on the page's own thread.
 
 use std::time::Duration;
 
 use snowkite_state::{StateProvider, StorageKind};
-use snowkite_v8::{DomHandle, InitialPageState, JsRuntime, JsStorageOp, PageLifecycleEvent};
+use snowkite_v8::{
+    DomHandle, InitialPageState, JsCallArg, JsRuntime, JsStorageOp, JsValue, PageLifecycleEvent,
+};
 use url::Url;
 
 use crate::console::ConsoleMessage;
 use crate::cookies::{apply_document_cookie_write, document_cookie_string};
 use crate::error::RuntimeResult;
 use crate::fetch::{FetchRequest, FetchResponse};
-use crate::host::{PageHost, PageHostHandle};
+use crate::host::PageHost;
+use crate::page_thread::{PageCore, PageThread};
 use crate::scripts::{scan_classic_scripts, ScriptSource};
 
 const DEFAULT_MAX_TIMER_TASKS: usize = 10_000;
 
 /// A live browser page navigated by [`crate::Browser`].
+///
+/// The page's isolate lives on a dedicated thread, so any number of pages can
+/// be open at once and used or dropped in any order.
 pub struct Page {
     url: Url,
-    runtime: JsRuntime,
-    host: PageHostHandle,
+    thread: PageThread,
 }
 
 impl Page {
@@ -31,7 +37,7 @@ impl Page {
             initial_cookie_string: initial_cookie_string.to_string(),
             ..InitialPageState::default()
         };
-        let mut page = Self::init_with_initial_state(url, html, &initial_page_state)?;
+        let mut page = Self::init_with_initial_state(url, html, initial_page_state)?;
         page.run_inline_scripts(html)?;
         Ok(page)
     }
@@ -57,7 +63,7 @@ impl Page {
         state: &S,
     ) -> RuntimeResult<Self> {
         let initial_page_state = Self::initial_page_state(&url, state)?;
-        Self::init_with_initial_state(url, html, &initial_page_state)
+        Self::init_with_initial_state(url, html, initial_page_state)
     }
 
     pub(crate) fn init_with_html_bytes<S: StateProvider>(
@@ -67,10 +73,18 @@ impl Page {
         state: &S,
     ) -> RuntimeResult<(Self, String)> {
         let initial_page_state = Self::initial_page_state(&url, state)?;
-        let host = PageHost::new_handle();
-        let (runtime, html) =
-            JsRuntime::with_html_bytes(bytes, content_type, &initial_page_state, host.clone())?;
-        Ok((Self { url, runtime, host }, html))
+        let content_type = content_type.to_owned();
+        let (thread, html) = PageThread::spawn(move || {
+            let host = PageHost::new_handle();
+            let (runtime, html) = JsRuntime::with_html_bytes(
+                bytes,
+                &content_type,
+                &initial_page_state,
+                host.clone(),
+            )?;
+            Ok((PageCore { runtime, host }, html))
+        })?;
+        Ok((Self { url, thread }, html))
     }
 
     fn initial_page_state<S: StateProvider>(
@@ -92,12 +106,17 @@ impl Page {
     fn init_with_initial_state(
         url: Url,
         html: &str,
-        initial_page_state: &InitialPageState,
+        initial_page_state: InitialPageState,
     ) -> RuntimeResult<Self> {
-        let dom = DomHandle::new(html, url.as_str());
-        let host = PageHost::new_handle();
-        let runtime = JsRuntime::with_dom_shim(dom, initial_page_state, host.clone())?;
-        Ok(Self { url, runtime, host })
+        let html = html.to_owned();
+        let base_url = url.to_string();
+        let (thread, ()) = PageThread::spawn(move || {
+            let dom = DomHandle::new(&html, &base_url);
+            let host = PageHost::new_handle();
+            let runtime = JsRuntime::with_dom_shim(dom, &initial_page_state, host.clone())?;
+            Ok((PageCore { runtime, host }, ()))
+        })?;
+        Ok(Self { url, thread })
     }
 
     /// Refresh the script-visible `document.cookie` snapshot from `state`
@@ -107,15 +126,15 @@ impl Page {
         state: &S,
     ) -> RuntimeResult<()> {
         let updated = document_cookie_string(state.cookies(), &self.url)?;
-        self.hooks().set_cookie_string(&updated)?;
+        self.thread
+            .call(move |core| core.hooks().set_cookie_string(&updated))?;
         Ok(())
     }
 
     /// Return the remaining delay until the next scheduled timer, or `None` if idle.
     pub fn next_timer_delay(&self) -> Option<Duration> {
-        self.host
-            .borrow()
-            .next_timer_delay_ms()
+        self.thread
+            .call(|core| core.host.borrow().next_timer_delay_ms())
             .map(Duration::from_millis)
     }
 
@@ -134,63 +153,69 @@ impl Page {
         max_tasks: usize,
     ) -> RuntimeResult<usize> {
         let delta_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-        let timers = self.host.borrow().timers();
-        let mut hooks = self.hooks();
-        Ok(crate::timers::advance(
-            &timers,
-            delta_ms,
-            max_tasks,
-            |due| hooks.invoke_timer(due.id, due.keep_callback),
-        )?)
+        self.thread.call(move |core| {
+            let timers = core.host.borrow().timers();
+            let mut hooks = core.hooks();
+            Ok(crate::timers::advance(
+                &timers,
+                delta_ms,
+                max_tasks,
+                |due| hooks.invoke_timer(due.id, due.keep_callback),
+            )?)
+        })
     }
 
     /// Return `true` if page scripts have queued at least one un-drained `fetch()` request.
     pub(crate) fn has_pending_fetches(&self) -> bool {
-        self.host.borrow().has_pending_fetches()
+        self.thread
+            .call(|core| core.host.borrow().has_pending_fetches())
     }
 
     /// Drain all outbound `fetch()` requests queued by page scripts in FIFO order.
     pub(crate) fn drain_fetch_requests(&self) -> Vec<FetchRequest> {
-        self.host.borrow_mut().drain_fetch_requests()
-    }
-
-    /// Drain all `console.*` messages emitted by page scripts in FIFO order.
-    pub fn drain_console_messages(&self) -> Vec<ConsoleMessage> {
-        self.host.borrow_mut().drain_console_messages()
+        self.thread
+            .call(|core| core.host.borrow_mut().drain_fetch_requests())
     }
 
     /// Resolve the page's pending `fetch()` promise `id` with `response`.
     pub(crate) fn resolve_fetch(&mut self, id: u32, response: FetchResponse) -> RuntimeResult<()> {
-        Ok(self.hooks().resolve_fetch(
-            id,
-            response.status,
-            &response.status_text,
-            &response.url,
-            &response.headers,
-            response.body,
-        )?)
+        self.thread.call(move |core| {
+            Ok(core.hooks().resolve_fetch(
+                id,
+                response.status,
+                &response.status_text,
+                &response.url,
+                &response.headers,
+                response.body,
+            )?)
+        })
     }
 
     /// Reject the page's pending `fetch()` promise `id` with a `TypeError`.
     pub(crate) fn reject_fetch(&mut self, id: u32, message: &str) -> RuntimeResult<()> {
-        Ok(self.hooks().reject_fetch(id, message)?)
+        let message = message.to_owned();
+        self.thread
+            .call(move |core| Ok(core.hooks().reject_fetch(id, &message)?))
+    }
+
+    /// Drain all `console.*` messages emitted by page scripts in FIFO order.
+    pub fn drain_console_messages(&self) -> Vec<ConsoleMessage> {
+        self.thread
+            .call(|core| core.host.borrow_mut().drain_console_messages())
     }
 
     /// Drain document lifecycle events recorded by the DOM shim.
     pub fn drain_lifecycle_events(&mut self) -> RuntimeResult<Vec<PageLifecycleEvent>> {
-        Ok(self.hooks().drain_lifecycle_events()?)
-    }
-
-    fn hooks(&mut self) -> snowkite_v8::PageHooks<'_> {
-        self.runtime
-            .hooks()
-            .expect("Page boots the DOM shim before construction")
+        self.thread
+            .call(|core| Ok(core.hooks().drain_lifecycle_events()?))
     }
 
     /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`
     /// mutations back into `state` and refresh the script-visible `document.cookie`.
     pub fn sync_state<S: StateProvider>(&mut self, state: &mut S) -> RuntimeResult<()> {
-        let cookie_writes = self.hooks().drain_cookie_writes()?;
+        let cookie_writes = self
+            .thread
+            .call(|core| core.hooks().drain_cookie_writes())?;
         if !cookie_writes.is_empty() {
             for raw in cookie_writes {
                 apply_document_cookie_write(state.cookies_mut(), &raw, &self.url)?;
@@ -199,7 +224,8 @@ impl Page {
         }
 
         let origin = self.url.origin().ascii_serialization();
-        for op in self.hooks().drain_storage_ops()? {
+        let storage_ops = self.thread.call(|core| core.hooks().drain_storage_ops())?;
+        for op in storage_ops {
             match op {
                 JsStorageOp::Set { kind, key, value } => {
                     state.storage_mut().set_item(kind, &origin, &key, &value)?;
@@ -220,48 +246,60 @@ impl Page {
     }
 
     pub fn title(&self) -> String {
-        self.runtime.dom().title()
+        self.thread.call(|core| core.runtime.dom().title())
     }
 
-    pub fn eval(&mut self, source: &str) -> RuntimeResult<snowkite_v8::JsValue> {
-        Ok(self.runtime.eval(source)?)
+    pub fn eval(&mut self, source: &str) -> RuntimeResult<JsValue> {
+        let source = source.to_owned();
+        self.thread
+            .call(move |core| Ok(core.runtime.eval(&source)?))
     }
 
     pub fn eval_with_object_id(
         &mut self,
         source: &str,
         retain_object: bool,
-    ) -> RuntimeResult<(snowkite_v8::JsValue, Option<u64>)> {
-        Ok(self.runtime.eval_with_object_id(source, retain_object)?)
+    ) -> RuntimeResult<(JsValue, Option<u64>)> {
+        let source = source.to_owned();
+        self.thread
+            .call(move |core| Ok(core.runtime.eval_with_object_id(&source, retain_object)?))
     }
 
     pub fn call_function_on(
         &mut self,
         function_declaration: &str,
         this_object_id: Option<u64>,
-        args: &[snowkite_v8::JsCallArg],
+        args: &[JsCallArg],
         await_promise: bool,
         retain_object: bool,
-    ) -> RuntimeResult<(snowkite_v8::JsValue, Option<u64>)> {
-        Ok(self.runtime.call_function_on(
-            function_declaration,
-            this_object_id,
-            args,
-            await_promise,
-            retain_object,
-        )?)
+    ) -> RuntimeResult<(JsValue, Option<u64>)> {
+        let function_declaration = function_declaration.to_owned();
+        let args = args.to_vec();
+        self.thread.call(move |core| {
+            Ok(core.runtime.call_function_on(
+                &function_declaration,
+                this_object_id,
+                &args,
+                await_promise,
+                retain_object,
+            )?)
+        })
     }
 
     pub fn release_object(&mut self, object_id: u64) {
-        self.runtime.release_object(object_id);
+        self.thread
+            .call(move |core| core.runtime.release_object(object_id));
     }
 
     pub fn eval_to_string(&mut self, source: &str) -> RuntimeResult<String> {
-        Ok(self.runtime.eval_to_string(source)?)
+        let source = source.to_owned();
+        self.thread
+            .call(move |core| Ok(core.runtime.eval_to_string(&source)?))
     }
 
     pub fn take_unhandled_rejections(&self) -> Vec<String> {
-        self.runtime.take_unhandled_rejections()
+        self.thread
+            .call(|core| core.runtime.take_unhandled_rejections())
     }
 
     /// Execute all inline classic `<script>` elements in `html` in document order.
@@ -273,9 +311,8 @@ impl Page {
                 ScriptSource::External(_) => None,
             })
             .collect();
-
         for code in sources {
-            self.runtime.eval_to_string(&code)?;
+            self.eval_to_string(&code)?;
         }
         Ok(())
     }
@@ -406,5 +443,37 @@ mod tests {
                 .as_deref(),
             Some("yes")
         );
+    }
+
+    #[test]
+    fn pages_can_be_used_and_dropped_in_any_order() {
+        let mut first = Page::load(
+            Url::parse("https://a.test/first").unwrap(),
+            "<title>first</title>",
+            "",
+        )
+        .unwrap();
+        let mut second = Page::load(
+            Url::parse("https://a.test/second").unwrap(),
+            "<title>second</title>",
+            "",
+        )
+        .unwrap();
+
+        assert_eq!(first.eval_to_string("document.title").unwrap(), "first");
+        assert_eq!(second.eval_to_string("document.title").unwrap(), "second");
+        drop(first);
+        assert_eq!(second.eval_to_string("document.title").unwrap(), "second");
+    }
+
+    #[test]
+    fn page_thread_panic_reaches_the_caller() {
+        let page = Page::load(Url::parse("https://a.test/").unwrap(), "", "").unwrap();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            page.thread
+                .call(|_| -> () { panic!("boom on page thread") })
+        }));
+        let payload = caught.expect_err("panic must reach the caller");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"boom on page thread"));
     }
 }

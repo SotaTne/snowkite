@@ -16,6 +16,7 @@ pub mod event_loop;
 mod fetch;
 mod host;
 mod page;
+mod page_thread;
 mod scripts;
 mod timers;
 

@@ -633,4 +633,81 @@ mod tests {
         let (bad_params, _) = send_cmd(&mut cdp, 3, None, "Target.attachToTarget", json!({})).await;
         assert_eq!(bad_params.error.as_ref().unwrap().code, INVALID_PARAMS);
     }
+
+    #[tokio::test]
+    async fn cdp_uses_and_closes_pages_in_any_order() {
+        let transport = MockTransport(|req: HttpRequest| {
+            let title = req.url.path().trim_start_matches('/').to_owned();
+            Ok(HttpResponse {
+                status: StatusCode::OK,
+                headers: vec![("content-type".into(), "text/html".into())],
+                set_cookies: vec![],
+                location: None,
+                body: format!("<title>{title}</title>").into_bytes(),
+            })
+        });
+        let browser = Browser::new(MemoryStateProvider::new(), transport);
+        let mut cdp = CdpConnection::new(browser, VirtualClock::default());
+
+        let mut pages = Vec::new();
+        for (id, title) in [(1, "first"), (3, "second")] {
+            let (created, _) = send_cmd(
+                &mut cdp,
+                id,
+                None,
+                "Target.createTarget",
+                json!({ "url": format!("https://pages.test/{title}") }),
+            )
+            .await;
+            let target_id = created.result.unwrap()["targetId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (attached, _) = send_cmd(
+                &mut cdp,
+                id + 1,
+                None,
+                "Target.attachToTarget",
+                json!({ "targetId": target_id, "flatten": true }),
+            )
+            .await;
+            let session_id = attached.result.unwrap()["sessionId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            pages.push((target_id, session_id));
+        }
+
+        async fn title_of<S: StateProvider, T: HttpTransport, C: Clock>(
+            cdp: &mut CdpConnection<S, T, C>,
+            id: u64,
+            session_id: &str,
+        ) -> Value {
+            let (resp, _) = send_cmd(
+                cdp,
+                id,
+                Some(session_id),
+                "Runtime.evaluate",
+                json!({ "expression": "document.title", "returnByValue": true }),
+            )
+            .await;
+            resp.result.unwrap()["result"]["value"].clone()
+        }
+
+        // The first page's isolate is used after the second one was created.
+        assert_eq!(title_of(&mut cdp, 10, &pages[0].1).await, "first");
+        assert_eq!(title_of(&mut cdp, 11, &pages[1].1).await, "second");
+
+        // Closing the first page drops its isolate before the newer one.
+        let (closed, _) = send_cmd(
+            &mut cdp,
+            12,
+            None,
+            "Target.closeTarget",
+            json!({ "targetId": pages[0].0 }),
+        )
+        .await;
+        assert!(closed.error.is_none());
+        assert_eq!(title_of(&mut cdp, 13, &pages[1].1).await, "second");
+    }
 }
