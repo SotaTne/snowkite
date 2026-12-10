@@ -19,8 +19,26 @@ pub(crate) struct TextDecoderState {
 /// For `dom-shim` runtimes, this object is passed as `core` to `bootstrapDom(core, initialPageState)`
 /// and is never attached to `globalThis`.
 pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    let core_obj = v8::Object::new(scope);
+    let core_obj = create_text_decoder_core(scope);
+    bind_page_core(scope, core_obj);
+    core_obj
+}
 
+/// Create the part of the private core that can be used before a DOM exists.
+pub(crate) fn create_text_decoder_core<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::Object> {
+    let core_obj = v8::Object::new(scope);
+    bind_fn(scope, core_obj, "textEncodingName", cb_text_encoding_name);
+    bind_fn(scope, core_obj, "decodeText", cb_decode_text);
+    core_obj
+}
+
+/// Add callbacks whose state becomes available when a page is bound.
+pub(crate) fn bind_page_core<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    core_obj: v8::Local<'s, v8::Object>,
+) {
     // Tree metadata & reads
     bind_fn(scope, core_obj, "documentNodeId", cb_document_node_id);
     bind_fn(scope, core_obj, "baseEpoch", cb_base_epoch);
@@ -121,11 +139,6 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
     bind_fn(scope, core_obj, "clearTimer", cb_clear_timer);
     bind_fn(scope, core_obj, "enqueueFetch", cb_enqueue_fetch);
     bind_fn(scope, core_obj, "consoleCall", cb_console_call);
-
-    bind_fn(scope, core_obj, "textEncodingName", cb_text_encoding_name);
-    bind_fn(scope, core_obj, "decodeText", cb_decode_text);
-
-    core_obj
 }
 
 /// Install `globalThis.__ksCore` backed by the native `kitesurf_core::DomHandle`
