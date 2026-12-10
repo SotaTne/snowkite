@@ -83,6 +83,32 @@ mod tests {
     use crate::{DomHandle, JsRuntime};
 
     #[test]
+    fn url_search_params_tolerate_malformed_escapes_and_utf8() {
+        let state = InitialPageState::for_url("https://example.test/");
+        let dom = DomHandle::new("<p>Ready</p>", &state.page_url);
+        let mut runtime = JsRuntime::with_dom_shim(dom, &state, test_host()).unwrap();
+
+        assert_eq!(
+            runtime
+                .eval_to_string(
+                    r#"
+                    const params = new URLSearchParams('%ZZ=%ZZ+%E3%81%82&valid=%2B+%25');
+                    const url = new URL('https://example.test/?q=%82%A0');
+                    [
+                        params.get('%ZZ'),
+                        params.get('valid'),
+                        new URLSearchParams('bom=%ZZ%EF%BB%BF').get('bom'),
+                        url.search,
+                        url.searchParams.get('q'),
+                    ].join('|');
+                    "#,
+                )
+                .unwrap(),
+            "%ZZ あ|+ %|%ZZ\u{feff}|?q=%82%A0|��"
+        );
+    }
+
+    #[test]
     fn dom_shim_snapshot_runs_real_browser_dom_apis() {
         let dom = DomHandle::new(
             r#"<!doctype html><html><head><title>Snowkite DOM</title></head><body><div id="app" class="root"><p class="item">One</p></div></body></html>"#,
