@@ -1,4 +1,5 @@
 import "./web-globals.ts";
+import "./text-decoder.ts";
 import { buildDocument } from "../../../vendor/dom-shim/src/index.ts";
 import { registerBootstrapHook } from "./bootstrap.ts";
 

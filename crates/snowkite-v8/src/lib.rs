@@ -8,6 +8,7 @@ mod host_contract;
 mod isolate;
 mod snapshot;
 mod snapshot_gate;
+mod text_decoder;
 mod value;
 
 pub use dom_shim::{InitialPageState, JsStorageOp, PageLifecycleEvent};

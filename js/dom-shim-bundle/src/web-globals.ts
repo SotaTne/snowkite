@@ -48,48 +48,6 @@ if (typeof g.TextEncoder !== "function") {
   g.TextEncoder = SimpleTextEncoder;
 }
 
-if (typeof g.TextDecoder !== "function") {
-  class SimpleTextDecoder {
-    readonly encoding: string;
-    constructor(label = "utf-8") {
-      this.encoding = String(label).toLowerCase();
-    }
-    decode(input?: ArrayBufferView | ArrayBuffer): string {
-      if (!input) return "";
-      const bytes =
-        input instanceof ArrayBuffer
-          ? new Uint8Array(input)
-          : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-      let out = "";
-      for (let i = 0; i < bytes.length; ) {
-        const b0 = bytes[i++];
-        if (b0 < 0x80) {
-          out += String.fromCharCode(b0);
-        } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
-          const b1 = bytes[i++];
-          out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
-        } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
-          const b1 = bytes[i++];
-          const b2 = bytes[i++];
-          out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
-        } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
-          const b1 = bytes[i++];
-          const b2 = bytes[i++];
-          const b3 = bytes[i++];
-          const cp =
-            (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)) -
-            0x10000;
-          out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
-        } else {
-          out += "\ufffd";
-        }
-      }
-      return out;
-    }
-  }
-  g.TextDecoder = SimpleTextDecoder;
-}
-
 if (typeof g.URLSearchParams !== "function") {
   class SimpleURLSearchParams {
     #pairs: [string, string][] = [];
