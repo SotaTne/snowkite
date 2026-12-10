@@ -1,5 +1,7 @@
 //! Encoding Standard label resolution and incremental byte decoding.
 
+use std::collections::HashMap;
+
 use encoding_rs::{CoderResult, DecoderResult, Encoding};
 
 pub(crate) enum DecodeError {
@@ -11,6 +13,8 @@ pub(crate) fn encoding_name(label: &str) -> Option<String> {
     Encoding::for_label_no_replacement(label.as_bytes())
         .map(|encoding| encoding.name().to_ascii_lowercase())
 }
+
+pub(crate) type TextDecoderStreams = HashMap<u32, Decoder>;
 
 pub(crate) struct Decoder(encoding_rs::Decoder);
 

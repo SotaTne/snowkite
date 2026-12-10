@@ -4,11 +4,14 @@ use std::rc::Rc;
 use kitesurf_core::DomHandle;
 
 use crate::host_callbacks::HostCallbacksHandle;
-use crate::text_decoder::{self, DecodeError};
+use crate::text_decoder::{self, DecodeError, TextDecoderStreams};
 use crate::value::JsValue;
 
 #[derive(Default)]
-pub(crate) struct TextDecoderStreams(HashMap<u32, (text_decoder::Decoder, v8::Weak<v8::Object>)>);
+pub(crate) struct TextDecoderState {
+    streams: TextDecoderStreams,
+    owners: HashMap<u32, v8::Weak<v8::Object>>,
+}
 
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
 /// by the isolate's type-safe `Rc<DomHandle>` slot.
@@ -965,20 +968,18 @@ fn cb_decode_text(
         return;
     };
 
-    let active = scope
-        .get_slot_mut::<TextDecoderStreams>()
-        .unwrap()
-        .0
-        .remove(&id);
-    let (mut decoder, lifetime) = match active {
-        Some((decoder, lifetime)) => (decoder, Some(lifetime)),
+    let state = scope.get_slot_mut::<TextDecoderState>().unwrap();
+    let active = state.streams.remove(&id);
+    let lifetime = state.owners.remove(&id);
+    let mut decoder = match active {
+        Some(decoder) => decoder,
         None => {
             let label = arg_string(scope, &args, 2);
             let Some(decoder) = text_decoder::Decoder::new(&label, ignore_bom) else {
                 throw_range_error(scope, "Unknown or unsupported text encoding");
                 return;
             };
-            (decoder, None)
+            decoder
         }
     };
     let result = decoder.decode(&bytes, !stream, fatal);
@@ -991,17 +992,16 @@ fn cb_decode_text(
                 scope,
                 owner,
                 Box::new(move |isolate| {
-                    if let Some(streams) = isolate.get_slot_mut::<TextDecoderStreams>() {
-                        streams.0.remove(&id);
+                    if let Some(state) = isolate.get_slot_mut::<TextDecoderState>() {
+                        state.streams.remove(&id);
+                        state.owners.remove(&id);
                     }
                 }),
             )
         });
-        scope
-            .get_slot_mut::<TextDecoderStreams>()
-            .unwrap()
-            .0
-            .insert(id, (decoder, lifetime));
+        let state = scope.get_slot_mut::<TextDecoderState>().unwrap();
+        state.streams.insert(id, decoder);
+        state.owners.insert(id, lifetime);
     }
 
     match result {
@@ -1109,7 +1109,7 @@ fn cb_apply_ops(
 
 #[cfg(test)]
 mod tests {
-    use super::TextDecoderStreams;
+    use super::TextDecoderState;
     use crate::host_callbacks::test_host;
     use crate::{DomHandle, InitialPageState, JsRuntime};
 
@@ -1220,14 +1220,18 @@ mod tests {
         .unwrap();
 
         rt.with_scope(|scope| {
-            assert_eq!(scope.get_slot::<TextDecoderStreams>().unwrap().0.len(), 3);
+            let state = scope.get_slot::<TextDecoderState>().unwrap();
+            assert_eq!(state.streams.len(), 3);
+            assert_eq!(state.owners.len(), 3);
             Ok(())
         })
         .unwrap();
         rt.eval_to_string("abandoned = null").unwrap();
         rt.with_scope(|scope| {
             scope.low_memory_notification();
-            assert_eq!(scope.get_slot::<TextDecoderStreams>().unwrap().0.len(), 2);
+            let state = scope.get_slot::<TextDecoderState>().unwrap();
+            assert_eq!(state.streams.len(), 2);
+            assert_eq!(state.owners.len(), 2);
             Ok(())
         })
         .unwrap();
@@ -1240,7 +1244,9 @@ mod tests {
             "あ€",
         );
         rt.with_scope(|scope| {
-            assert!(scope.get_slot::<TextDecoderStreams>().unwrap().0.is_empty());
+            let state = scope.get_slot::<TextDecoderState>().unwrap();
+            assert!(state.streams.is_empty());
+            assert!(state.owners.is_empty());
             Ok(())
         })
         .unwrap();

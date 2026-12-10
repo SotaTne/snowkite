@@ -112,7 +112,7 @@ impl JsRuntime {
         isolate.set_slot(Rc::clone(&dom));
         isolate.set_slot(unhandled_rejections.clone());
         isolate.set_slot(host);
-        isolate.set_slot(bridge::TextDecoderStreams::default());
+        isolate.set_slot(bridge::TextDecoderState::default());
 
         Self {
             v8: V8Context::new(isolate, snapshot_guard),
