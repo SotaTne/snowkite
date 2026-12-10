@@ -4,7 +4,7 @@ use crate::bridge;
 use crate::v8_context::V8Context;
 use crate::EvalError;
 
-use super::hooks::{InitHookFunctions, InitHooks, PageHookFunctions, PageInitState};
+use super::hooks::{InitHooks, PageHookHandles, PageInitState};
 use super::InitialPageState;
 
 pub(crate) struct DecodedDocument {
@@ -15,7 +15,7 @@ pub(crate) struct DecodedDocument {
 
 pub(crate) fn decode_html(
     context: &mut V8Context,
-    init: &InitHookFunctions,
+    init: &InitHooks,
     bytes: Vec<u8>,
     content_type: &str,
 ) -> Result<DecodedDocument, EvalError> {
@@ -34,7 +34,7 @@ pub(crate) fn decode_html(
         let core = bridge::create_text_decoder_core(scope);
         v8::Global::new(scope, core)
     });
-    let decoded = InitHooks::new(context, Some(init)).decode_html(&core, bytes, content_type)?;
+    let decoded = init.decode_html(context, &core, bytes, content_type)?;
     let character_set =
         kitesurf_core::ks_encoding_name(&decoded.charset).unwrap_or_else(|| "UTF-8".into());
     Ok(DecodedDocument {
@@ -46,11 +46,11 @@ pub(crate) fn decode_html(
 
 pub(crate) fn initialize_page(
     context: &mut V8Context,
-    init: InitHookFunctions,
+    init: InitHooks,
     state: &InitialPageState,
     character_set: &str,
     decoder_core: Option<v8::Global<v8::Object>>,
-) -> Result<PageHookFunctions, EvalError> {
+) -> Result<PageHookHandles, EvalError> {
     let core = context.with_context(|scope| match decoder_core {
         Some(core) => {
             let object = v8::Local::new(scope, &core);
@@ -62,7 +62,8 @@ pub(crate) fn initialize_page(
             v8::Global::new(scope, object)
         }
     });
-    InitHooks::new(context, Some(&init)).initialize_page(
+    init.initialize_page(
+        context,
         &core,
         PageInitState {
             state,

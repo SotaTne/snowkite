@@ -7,7 +7,7 @@ use std::rc::Rc;
 use kitesurf_core::DomHandle;
 
 use crate::bridge;
-use crate::dom_shim::hooks::{take_init_hooks, PageHookFunctions, PageHooks};
+use crate::dom_shim::hooks::{take_init_hooks, PageHookHandles, PageHooks};
 use crate::dom_shim::initialize::{decode_html, initialize_page};
 use crate::dom_shim::InitialPageState;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
@@ -20,7 +20,7 @@ use crate::value::{JsCallArg, JsValue};
 /// One stateless V8 isolate bound to a `kitesurf_core::DomHandle`.
 pub struct JsRuntime {
     // Drop all global handles before their V8 isolate.
-    page_hooks: Option<PageHookFunctions>,
+    page_hooks: Option<PageHookHandles>,
     remote_objects: HashMap<u64, v8::Global<v8::Value>>,
     v8: V8Context,
     dom: Rc<DomHandle>,
