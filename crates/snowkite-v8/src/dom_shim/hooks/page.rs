@@ -2,6 +2,9 @@ use crate::dom_shim::{JsStorageOp, PageLifecycleEvent};
 use crate::v8_context::V8Context;
 use crate::EvalError;
 
+#[cfg(test)]
+mod tests;
+
 /// Borrows the V8 context and the page's captured hooks for each call.
 pub struct PageHooks<'a> {
     context: &'a mut V8Context,
