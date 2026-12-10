@@ -107,7 +107,7 @@ impl Page {
         state: &S,
     ) -> RuntimeResult<()> {
         let updated = document_cookie_string(state.cookies(), &self.url)?;
-        self.runtime.hooks().set_cookie_string(&updated)?;
+        self.hooks().set_cookie_string(&updated)?;
         Ok(())
     }
 
@@ -135,11 +135,12 @@ impl Page {
     ) -> RuntimeResult<usize> {
         let delta_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
         let timers = self.host.borrow().timers();
+        let mut hooks = self.hooks();
         Ok(crate::timers::advance(
             &timers,
             delta_ms,
             max_tasks,
-            |due| self.runtime.hooks().invoke_timer(due.id, due.keep_callback),
+            |due| hooks.invoke_timer(due.id, due.keep_callback),
         )?)
     }
 
@@ -160,13 +161,15 @@ impl Page {
 
     /// Access the typed private Rust -> JS runtime hooks for this page.
     pub fn hooks(&mut self) -> snowkite_v8::PageHooks<'_> {
-        self.runtime.hooks()
+        self.runtime
+            .hooks()
+            .expect("Page boots the DOM shim before construction")
     }
 
     /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`
     /// mutations back into `state` and refresh the script-visible `document.cookie`.
     pub fn sync_state<S: StateProvider>(&mut self, state: &mut S) -> RuntimeResult<()> {
-        let cookie_writes = self.runtime.hooks().drain_cookie_writes()?;
+        let cookie_writes = self.hooks().drain_cookie_writes()?;
         if !cookie_writes.is_empty() {
             for raw in cookie_writes {
                 apply_document_cookie_write(state.cookies_mut(), &raw, &self.url)?;
@@ -175,7 +178,7 @@ impl Page {
         }
 
         let origin = self.url.origin().ascii_serialization();
-        for op in self.runtime.hooks().drain_storage_ops()? {
+        for op in self.hooks().drain_storage_ops()? {
             match op {
                 JsStorageOp::Set { kind, key, value } => {
                     state.storage_mut().set_item(kind, &origin, &key, &value)?;

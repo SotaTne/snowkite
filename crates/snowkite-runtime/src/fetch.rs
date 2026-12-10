@@ -200,7 +200,8 @@ mod tests {
 
         assert_eq!(reqs[2].url, "https://api.test/fail");
 
-        rt.hooks()
+        let mut hooks = rt.hooks().unwrap();
+        hooks
             .resolve_fetch(
                 reqs[0].id,
                 200,
@@ -215,7 +216,7 @@ mod tests {
             )
             .unwrap();
 
-        rt.hooks()
+        hooks
             .resolve_fetch(
                 reqs[1].id,
                 201,
@@ -226,7 +227,7 @@ mod tests {
             )
             .unwrap();
 
-        rt.hooks()
+        hooks
             .reject_fetch(reqs[2].id, "network unreachable")
             .unwrap();
 
@@ -319,7 +320,8 @@ mod tests {
             Some(b"{\"title\":\"ship\"}".as_slice())
         );
 
-        rt.hooks()
+        let mut hooks = rt.hooks().unwrap();
+        hooks
             .resolve_fetch(
                 pending[0].id,
                 201,
@@ -329,7 +331,7 @@ mod tests {
                 b"created".to_vec(),
             )
             .unwrap();
-        rt.hooks()
+        hooks
             .resolve_fetch(
                 pending[1].id,
                 200,
@@ -339,11 +341,11 @@ mod tests {
                 br#"{"count":42}"#.to_vec(),
             )
             .unwrap();
-        rt.hooks()
+        hooks
             .reject_fetch(pending[2].id, "connection reset")
             .unwrap();
         // Resolving an aborted request must be ignored.
-        rt.hooks()
+        hooks
             .resolve_fetch(
                 pending[3].id,
                 200,

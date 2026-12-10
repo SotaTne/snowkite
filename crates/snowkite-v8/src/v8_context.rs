@@ -9,7 +9,7 @@ use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
 /// Drop the global context before its isolate, then release the snapshot gate.
 pub(crate) struct V8Context {
     context: v8::Global<v8::Context>,
-    pub(crate) isolate: v8::OwnedIsolate,
+    isolate: v8::OwnedIsolate,
     _snapshot_guard: IsolateGuard<'static>,
 }
 
@@ -34,6 +34,19 @@ impl V8Context {
         let params = v8::CreateParams::default()
             .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
         Self::new(params, SnapshotKey::DomShim)
+    }
+
+    pub(crate) fn enable_uncaught_stack_traces(&mut self, frame_limit: i32) {
+        self.isolate
+            .set_capture_stack_trace_for_uncaught_exceptions(true, frame_limit);
+    }
+
+    pub(crate) fn set_promise_reject_callback(&mut self, callback: v8::PromiseRejectCallback) {
+        self.isolate.set_promise_reject_callback(callback);
+    }
+
+    pub(crate) fn set_slot<T: 'static>(&mut self, value: T) {
+        self.isolate.set_slot(value);
     }
 
     pub(crate) fn with_context<T>(

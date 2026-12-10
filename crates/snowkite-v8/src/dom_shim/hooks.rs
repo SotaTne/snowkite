@@ -80,17 +80,12 @@ macro_rules! declare_hooks {
             $(
                 $(#[$meta])*
                 $method_vis fn $method(&mut $this, $($arg: $arg_ty),*) -> Result<$ret, EvalError> {
-                    $this.handles
-                        .map(|handles| {
-                            super::call::invoke(
-                                $this.context,
-                                &handles.receiver,
-                                &handles.$method,
-                                ($($arg,)*),
-                            )
-                        })
-                        .transpose()
-                        .map(Option::unwrap_or_default)
+                    super::call::invoke(
+                        $this.context,
+                        &$this.handles.receiver,
+                        &$this.handles.$method,
+                        ($($arg,)*),
+                    )
                 }
             )*
         }

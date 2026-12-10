@@ -5,11 +5,11 @@ use crate::EvalError;
 /// Borrows the V8 context and the page's captured hooks for each call.
 pub struct PageHooks<'a> {
     context: &'a mut V8Context,
-    handles: Option<&'a PageHookHandles>,
+    handles: &'a PageHookHandles,
 }
 
 impl<'a> PageHooks<'a> {
-    pub(crate) fn new(context: &'a mut V8Context, handles: Option<&'a PageHookHandles>) -> Self {
+    pub(crate) fn new(context: &'a mut V8Context, handles: &'a PageHookHandles) -> Self {
         Self { context, handles }
     }
 }
