@@ -8,7 +8,9 @@ use super::page::PageHookHandles;
 const INIT_HOOKS_GLOBAL: &str = "__snowkiteInitHooks";
 
 declare_hooks! {
-    pub(crate) struct InitHooks {
+    handles: pub(crate) InitHooks;
+
+    impl InitHooks {
         pub(crate) fn decode_html(
             &self,
             context: &mut V8Context,
