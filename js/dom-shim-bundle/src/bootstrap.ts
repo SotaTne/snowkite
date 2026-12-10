@@ -2,22 +2,20 @@
 // Snowkite's Web API extensions to the private Rust `core` / `hooks` channel.
 
 import { installDocumentWrite } from "./document-write.ts";
-import { installFetch, type RejectFetchHook, type ResolveFetchHook } from "./fetch.ts";
+import { installFetch } from "./fetch.ts";
 import {
   defineGlobals,
   type BootstrapContext,
   type HostCore,
   type InitialPageState,
 } from "./globals.ts";
+import type { InitHooks, PageHooks } from "./hooks.ts";
 import { installMatchMedia } from "./match-media.ts";
 import { configureTextDecoder, installTextDecoder, type TextDecoderHost } from "./text-decoder.ts";
-import { installTimers, type InvokeTimerHook } from "./timers.ts";
-import { installWebStorage, type StorageOpTuple } from "./web-storage.ts";
+import { installTimers } from "./timers.ts";
+import { installWebStorage } from "./web-storage.ts";
 import { installWindowGlobals } from "./window-globals.ts";
 import { installXmlHttpRequest } from "./xhr.ts";
-
-const DECODE_HTML_HOOK = "__snowkiteDecodeHtml";
-const BOOTSTRAP_HOOK = "__snowkiteBootstrapDom";
 
 const INTERNAL_BAG_KEYS = new Set([
   "setReadyState",
@@ -39,16 +37,6 @@ export interface DomShimBag {
 
 type BuildDom = (core: HostCore, initialPageState: InitialPageState) => DomShimBag;
 
-export interface SnowkiteRuntimeHooks {
-  drainCookieWrites: () => string[];
-  setCookieString: (s: string) => void;
-  drainStorageOps: () => StorageOpTuple[];
-  drainLifecycleEvents: () => string[];
-  invokeTimer: InvokeTimerHook;
-  resolveFetch: ResolveFetchHook;
-  rejectFetch: RejectFetchHook;
-}
-
 function installDomShimGlobals(global: Record<string, unknown>, bag: DomShimBag): void {
   const publicEntries: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(bag)) {
@@ -62,25 +50,17 @@ function installDomShimGlobals(global: Record<string, unknown>, bag: DomShimBag)
   });
 }
 
-export function registerBootstrapHook(
+export function createInitHooks(
   buildDom: BuildDom,
   decodeHtmlBytes: (bytes: Uint8Array, contentType: string) => { html: string; charset: string },
-): void {
-  Object.defineProperty(globalThis, DECODE_HTML_HOOK, {
-    value(core: TextDecoderHost, bytes: Uint8Array, contentType: string) {
-      configureTextDecoder(core);
-      return decodeHtmlBytes(bytes, contentType);
-    },
-    configurable: true,
-  });
+): InitHooks {
+  function decodeHtml(core: TextDecoderHost, bytes: Uint8Array, contentType: string) {
+    configureTextDecoder(core);
+    return decodeHtmlBytes(bytes, contentType);
+  }
 
-  function bootstrapDom(core: HostCore, initialPageState: InitialPageState): SnowkiteRuntimeHooks {
+  function initializePage(core: HostCore, initialPageState: InitialPageState): PageHooks {
     const global = globalThis as Record<string, unknown>;
-    // One-shot hook: remove from `globalThis` immediately on entry.
-    // The currently running `bootstrapDom` invocation continues uninterrupted,
-    // while ensuring DOM initialization, error paths, and page scripts never observe it.
-    delete global[BOOTSTRAP_HOOK];
-    delete global[DECODE_HTML_HOOK];
     configureTextDecoder(core);
 
     // 1. Install Kitesurf's `dom-shim` globals (`document`, `window`, DOM classes).
@@ -104,10 +84,5 @@ export function registerBootstrapHook(
     };
   }
 
-  Object.defineProperty(globalThis, BOOTSTRAP_HOOK, {
-    value: bootstrapDom,
-    configurable: true,
-    writable: true,
-    enumerable: false,
-  });
+  return { decodeHtml, initializePage };
 }

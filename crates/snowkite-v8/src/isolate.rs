@@ -7,74 +7,21 @@ use std::rc::Rc;
 use kitesurf_core::DomHandle;
 
 use crate::bridge;
-use crate::dom_shim::{InitialPageState, BOOTSTRAP_HOOK, DECODE_HTML_HOOK};
+use crate::dom_shim::hooks::{take_init_hooks, PageHookFunctions, PageHooks};
+use crate::dom_shim::initialize::{decode_html, initialize_page};
+use crate::dom_shim::InitialPageState;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::host_callbacks::HostCallbacksHandle;
-use crate::host_contract::conv::{FromHookReturn, ToHookArg, ToHookArgs};
-use crate::host_contract::RuntimeHook;
-use crate::snapshot::{init_v8, DOM_SHIM_SNAPSHOT};
-use crate::snapshot_gate::{acquire_isolate, IsolateGuard, SnapshotKey};
+use crate::snapshot::DOM_SHIM_SNAPSHOT;
+use crate::snapshot_gate::SnapshotKey;
+use crate::v8_context::V8Context;
 use crate::value::{JsCallArg, JsValue};
-
-/// Owns a `v8::OwnedIsolate`, its `v8::Global<v8::Context>`, and optional private
-/// runtime hooks with guaranteed drop ordering: global handles MUST be declared
-/// before `isolate`, and `_snapshot_guard` MUST be declared last so the gate is
-/// only released after `isolate` has been completely disposed.
-struct V8Context {
-    remote_objects: HashMap<u64, v8::Global<v8::Value>>,
-    hooks: Option<v8::Global<v8::Object>>,
-    context: v8::Global<v8::Context>,
-    isolate: v8::OwnedIsolate,
-    _snapshot_guard: IsolateGuard<'static>,
-}
-
-impl V8Context {
-    fn new(params: v8::CreateParams, key: SnapshotKey) -> Self {
-        init_v8();
-        let snapshot_guard = acquire_isolate(key);
-        let mut isolate = v8::Isolate::new(params);
-        isolate.set_slot(bridge::TextDecoderState::default());
-        let context = {
-            v8::scope!(let handle_scope, &mut isolate);
-            let context = v8::Context::new(handle_scope, Default::default());
-            v8::Global::new(handle_scope, context)
-        };
-        Self {
-            remote_objects: HashMap::new(),
-            hooks: None,
-            context,
-            isolate,
-            _snapshot_guard: snapshot_guard,
-        }
-    }
-
-    fn from_dom_shim_snapshot() -> Self {
-        let params = v8::CreateParams::default()
-            .snapshot_blob(v8::StartupData::from(Cow::Borrowed(DOM_SHIM_SNAPSHOT)));
-        Self::new(params, SnapshotKey::DomShim)
-    }
-
-    /// Enter the V8 context inside a `TryCatch` scope, execute `f`,
-    /// and flush microtasks on success.
-    fn with_scope<T>(
-        &mut self,
-        f: impl FnOnce(
-            &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
-        ) -> Result<T, EvalError>,
-    ) -> Result<T, EvalError> {
-        v8::scope!(let handle_scope, &mut self.isolate);
-        let context = v8::Local::new(handle_scope, &self.context);
-        let scope = &mut v8::ContextScope::new(handle_scope, context);
-        v8::tc_scope!(let try_catch, scope);
-
-        let out = f(try_catch)?;
-        try_catch.perform_microtask_checkpoint();
-        Ok(out)
-    }
-}
 
 /// One stateless V8 isolate bound to a `kitesurf_core::DomHandle`.
 pub struct JsRuntime {
+    // Drop all global handles before their V8 isolate.
+    page_hooks: Option<PageHookFunctions>,
+    remote_objects: HashMap<u64, v8::Global<v8::Value>>,
     v8: V8Context,
     dom: Rc<DomHandle>,
     unhandled_rejections: UnhandledRejections,
@@ -113,9 +60,17 @@ impl JsRuntime {
         initial_page_state: &InitialPageState,
         host: HostCallbacksHandle,
     ) -> Result<Self, EvalError> {
-        let mut rt = Self::bind(V8Context::from_dom_shim_snapshot(), dom, host);
-        rt.bootstrap_dom_shim(initial_page_state, "UTF-8", None)?;
-        Ok(rt)
+        let mut context = V8Context::from_dom_shim_snapshot();
+        let init = take_init_hooks(&mut context)?;
+        let mut runtime = Self::bind(context, dom, host);
+        runtime.page_hooks = Some(initialize_page(
+            &mut runtime.v8,
+            init,
+            initial_page_state,
+            "UTF-8",
+            None,
+        )?);
+        Ok(runtime)
     }
 
     /// Decode an HTTP document, then boot its DOM in the same V8 isolate.
@@ -125,12 +80,19 @@ impl JsRuntime {
         state: &InitialPageState,
         host: HostCallbacksHandle,
     ) -> Result<(Self, String), EvalError> {
-        let mut v8 = V8Context::from_dom_shim_snapshot();
-        let (html, character_set, decoder_core) = decode_html(&mut v8, bytes, content_type)?;
-        let dom = DomHandle::new(&html, &state.page_url);
-        let mut rt = Self::bind(v8, dom, host);
-        rt.bootstrap_dom_shim(state, &character_set, decoder_core)?;
-        Ok((rt, html))
+        let mut context = V8Context::from_dom_shim_snapshot();
+        let init = take_init_hooks(&mut context)?;
+        let document = decode_html(&mut context, &init, bytes, content_type)?;
+        let dom = DomHandle::new(&document.html, &state.page_url);
+        let mut runtime = Self::bind(context, dom, host);
+        runtime.page_hooks = Some(initialize_page(
+            &mut runtime.v8,
+            init,
+            state,
+            &document.character_set,
+            document.decoder_core,
+        )?);
+        Ok((runtime, document.html))
     }
 
     fn create_raw(
@@ -155,6 +117,8 @@ impl JsRuntime {
         v8.isolate.set_slot(host);
 
         Self {
+            page_hooks: None,
+            remote_objects: HashMap::new(),
             v8,
             dom,
             unhandled_rejections,
@@ -163,10 +127,8 @@ impl JsRuntime {
     }
 
     fn install_global_core_bridge(&mut self) {
-        v8::scope!(let handle_scope, &mut self.v8.isolate);
-        let context = v8::Local::new(handle_scope, &self.v8.context);
-        let scope = &mut v8::ContextScope::new(handle_scope, context);
-        bridge::install_core_bridge(scope);
+        self.v8
+            .with_context(|scope| bridge::install_core_bridge(scope));
     }
 
     /// Enter this runtime's V8 context inside a `TryCatch` scope, execute `f`,
@@ -180,110 +142,9 @@ impl JsRuntime {
         self.v8.with_scope(f)
     }
 
-    fn with_hooks<T>(
-        &mut self,
-        default: T,
-        f: impl FnOnce(
-            &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
-            &v8::Global<v8::Object>,
-        ) -> Result<T, EvalError>,
-    ) -> Result<T, EvalError> {
-        let Some(hooks) = self.v8.hooks.clone() else {
-            return Ok(default);
-        };
-        self.with_scope(|tc| f(tc, &hooks))
-    }
-
-    /// Boot the page's DOM and retain the returned hooks privately.
-    fn bootstrap_dom_shim(
-        &mut self,
-        state: &InitialPageState,
-        character_set: &str,
-        decoder_core: Option<v8::Global<v8::Object>>,
-    ) -> Result<(), EvalError> {
-        let fn_name = BOOTSTRAP_HOOK;
-        let hooks = self.with_scope(|tc| {
-            let global = tc.get_current_context().global(tc);
-            let key = v8_str(tc, fn_name, "global function key")?;
-            let val = global.get(tc, key.into()).ok_or_else(|| {
-                EvalError::message(format!("missing global function `{fn_name}`"))
-            })?;
-            let func = v8::Local::<v8::Function>::try_from(val)
-                .map_err(|_| EvalError::message(format!("`{fn_name}` is not a function")))?;
-
-            let core_obj = match decoder_core {
-                Some(core) => {
-                    let core = v8::Local::new(tc, &core);
-                    bridge::bind_page_core(tc, core);
-                    core
-                }
-                None => bridge::create_core_object(tc),
-            };
-            let initial_page_state = new_initial_page_state(
-                tc,
-                &state.string_entries(character_set),
-                &state.pair_entries(),
-            )?;
-
-            let ret = func
-                .call(
-                    tc,
-                    global.into(),
-                    &[core_obj.into(), initial_page_state.into()],
-                )
-                .ok_or_else(|| extract_exception(tc))?;
-            let hooks_obj = v8::Local::<v8::Object>::try_from(ret)
-                .map_err(|_| EvalError::message(format!("`{fn_name}` did not return hooks")))?;
-
-            Ok(v8::Global::new(tc, hooks_obj))
-        })?;
-        self.v8.hooks = Some(hooks);
-        Ok(())
-    }
-
-    pub(crate) fn call_hook<A: ToHookArgs, R: FromHookReturn>(
-        &mut self,
-        hook: RuntimeHook,
-        args: A,
-    ) -> Result<R, EvalError> {
-        self.with_hooks(R::default_when_unhooked(), |tc, hooks| {
-            let ret = args.with_hook_args(tc, |scope, v8_args| {
-                let method = hook.name();
-                let hooks_obj = v8::Local::new(scope, hooks);
-                let key = v8_str(scope, method, "V8 hook key")?;
-                let val = hooks_obj.get(scope, key.into()).ok_or_else(|| {
-                    EvalError::message(format!("missing runtime hook `{method}`"))
-                })?;
-                let func = v8::Local::<v8::Function>::try_from(val).map_err(|_| {
-                    EvalError::message(format!("runtime hook `{method}` is not a function"))
-                })?;
-                Ok(func.call(scope, hooks_obj.into(), v8_args))
-            })?;
-            let ret = ret.ok_or_else(|| extract_exception(tc))?;
-            R::from_hook_return(tc, ret)
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn runtime_hook_entries(&mut self) -> Vec<(String, bool)> {
-        self.with_hooks(Vec::new(), |tc, hooks| {
-            let hooks_obj = v8::Local::new(tc, hooks);
-            let Some(names) = hooks_obj.get_own_property_names(tc, Default::default()) else {
-                return Ok(Vec::new());
-            };
-            Ok((0..names.length())
-                .filter_map(|i| {
-                    let key = names.get_index(tc, i)?;
-                    let name = key.to_string(tc)?.to_rust_string_lossy(tc);
-                    let is_fn = hooks_obj
-                        .get(tc, key)
-                        .and_then(|val| v8::Local::<v8::Function>::try_from(val).ok())
-                        .is_some();
-                    Some((name, is_fn))
-                })
-                .collect())
-        })
-        .unwrap_or_default()
+    /// Access the private operations of this initialized DOM shim page.
+    pub fn hooks(&mut self) -> PageHooks<'_> {
+        PageHooks::new(&mut self.v8, self.page_hooks.as_ref())
     }
 
     /// Borrow the underlying `kitesurf_core::DomHandle`.
@@ -373,12 +234,11 @@ impl JsRuntime {
 
     /// Release a previously retained remote-object handle.
     pub fn release_object(&mut self, object_id: u64) {
-        self.v8.remote_objects.remove(&object_id);
+        self.remote_objects.remove(&object_id);
     }
 
     fn get_remote_object(&self, id: u64) -> Result<v8::Global<v8::Value>, EvalError> {
-        self.v8
-            .remote_objects
+        self.remote_objects
             .get(&id)
             .cloned()
             .ok_or_else(|| EvalError::message(format!("unknown remote object `{id}`")))
@@ -387,7 +247,7 @@ impl JsRuntime {
     fn store_remote_object(&mut self, handle: v8::Global<v8::Value>) -> u64 {
         let id = self.next_object_id;
         self.next_object_id += 1;
-        self.v8.remote_objects.insert(id, handle);
+        self.remote_objects.insert(id, handle);
         id
     }
 
@@ -425,53 +285,6 @@ impl ResolvedCallArg<'_> {
     }
 }
 
-fn decode_html(
-    context: &mut V8Context,
-    bytes: Vec<u8>,
-    content_type: &str,
-) -> Result<(String, String, Option<v8::Global<v8::Object>>), EvalError> {
-    // The HTML parser and script scanner each discard the first BOM.
-    // Keep it in the decoded text so a following BOM survives.
-    if let Some((encoding, _)) = encoding_rs::Encoding::for_bom(&bytes) {
-        let (html, _) = encoding.decode_without_bom_handling(&bytes);
-        return Ok((html.into_owned(), encoding.name().to_owned(), None));
-    }
-
-    context.with_scope(|tc| {
-        let global = tc.get_current_context().global(tc);
-        let key = v8_str(tc, DECODE_HTML_HOOK, "HTML decoder hook")?;
-        let hook = global
-            .get(tc, key.into())
-            .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-            .ok_or_else(|| EvalError::message("missing HTML decoder hook"))?;
-        let core = bridge::create_text_decoder_core(tc);
-        let bytes = bytes.to_hook_arg(tc)?;
-        let content_type = v8_str(tc, content_type, "Content-Type")?;
-        let result = hook
-            .call(
-                tc,
-                global.into(),
-                &[core.into(), bytes, content_type.into()],
-            )
-            .ok_or_else(|| extract_exception(tc))?;
-        let result = v8::Local::<v8::Object>::try_from(result)
-            .map_err(|_| EvalError::message("invalid HTML decoder result"))?;
-        let mut read_string = |name| {
-            let key = v8_str(tc, name, "HTML decoder result key")?;
-            result
-                .get(tc, key.into())
-                .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
-                .map(|value| value.to_rust_string_lossy(tc))
-                .ok_or_else(|| EvalError::message(format!("invalid HTML decoder result: {name}")))
-        };
-        let html = read_string("html")?;
-        let label = read_string("charset")?;
-        let character_set =
-            kitesurf_core::ks_encoding_name(&label).unwrap_or_else(|| "UTF-8".into());
-        Ok((html, character_set, Some(v8::Global::new(tc, core))))
-    })
-}
-
 fn v8_str<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: &str,
@@ -479,23 +292,6 @@ fn v8_str<'s>(
 ) -> Result<v8::Local<'s, v8::String>, EvalError> {
     v8::String::new(scope, value)
         .ok_or_else(|| EvalError::message(format!("failed to allocate {label}")))
-}
-
-fn v8_string_pairs<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    pairs: &[(String, String)],
-    label: &str,
-) -> Result<v8::Local<'s, v8::Array>, EvalError> {
-    let arr = v8::Array::new(scope, pairs.len() as i32);
-    for (idx, (k, v)) in pairs.iter().enumerate() {
-        let pair = v8::Array::new(scope, 2);
-        let v8_k = v8_str(scope, k, &format!("{label} key"))?;
-        let v8_v = v8_str(scope, v, &format!("{label} value"))?;
-        pair.set_index(scope, 0, v8_k.into());
-        pair.set_index(scope, 1, v8_v.into());
-        arr.set_index(scope, idx as u32, pair.into());
-    }
-    Ok(arr)
 }
 
 fn compile_and_run<'s>(
@@ -539,25 +335,6 @@ fn unwrap_settled_promise<'s>(
         }
         v8::PromiseState::Pending => Ok(value),
     }
-}
-
-fn new_initial_page_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    string_entries: &[(&str, &str)],
-    pair_lists: &[(&str, &[(String, String)])],
-) -> Result<v8::Local<'s, v8::Object>, EvalError> {
-    let obj = v8::Object::new(scope);
-    for &(key, value) in string_entries {
-        let k = v8_str(scope, key, "V8 option key")?;
-        let v = v8_str(scope, value, "V8 option value")?;
-        obj.set(scope, k.into(), v.into());
-    }
-    for &(key, pairs) in pair_lists {
-        let k = v8_str(scope, key, "V8 option key")?;
-        let arr = v8_string_pairs(scope, pairs, "V8 storage")?;
-        obj.set(scope, k.into(), arr.into());
-    }
-    Ok(obj)
 }
 
 #[cfg(test)]
