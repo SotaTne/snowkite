@@ -8,6 +8,7 @@ registerInitHooks(createInitHooks(
   (core, initialPageState) => buildDocument(core as never, {
     pageUrl: initialPageState.pageUrl,
     characterSet: initialPageState.characterSet,
+    percentEncodeAfterEncoding: core.percentEncodeAfterEncoding,
     initialCookieString: initialPageState.initialCookieString ?? "",
     getComputedStyleForAuthId: (id, pseudo) =>
       core.computedStyle(id, pseudo)?.filter(({ name }) => name !== "page-orientation") ?? null,

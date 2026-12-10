@@ -267,6 +267,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn browser_encodes_link_queries_using_the_document_charset() {
+        let transport = SyncMockTransport(|_: HttpRequest| {
+            Ok(text_response(
+                StatusCode::OK,
+                None,
+                vec![],
+                "<meta charset=shift_jis><a id=link></a>",
+            ))
+        });
+        let mut browser = Browser::new(MemoryStateProvider::new(), transport);
+        let mut page = browser.goto("https://example.com/").await.unwrap();
+        assert_eq!(
+            page.eval_to_string(
+                r#"
+                const link = document.getElementById('link');
+                link.href = '/?q=あ&symbol=😀';
+                const parsed = new URL(link.href);
+                [link.href, link.search, parsed.search, parsed.searchParams.get('q')].join('|');
+                "#,
+            )
+            .unwrap(),
+            concat!(
+                "https://example.com/?q=%82%A0&symbol=%26%23128512%3B|",
+                "?q=%82%A0&symbol=%26%23128512%3B|",
+                "?q=%82%A0&symbol=%26%23128512%3B|��",
+            )
+        );
+    }
+
+    #[tokio::test]
     async fn browser_goto_follows_redirect_persists_cookies_and_runs_inline_scripts() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen_clone = Arc::clone(&seen);

@@ -36,6 +36,12 @@ export interface HostCore {
   computedStyle: (id: number, pseudo?: string) => ComputedStyleProperty[] | null;
   computedStyleValue: (id: number, name: string) => string | null;
   getInlinePropertyValue: (css: string, name: string) => string;
+  percentEncodeAfterEncoding: (
+    encoding: string,
+    input: string,
+    set: number,
+    spaceAsPlus: boolean,
+  ) => string;
   textEncodingName(label: string): string | null;
   decodeText(
     owner: object,
