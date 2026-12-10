@@ -3,6 +3,8 @@
 
 mod call;
 mod conv;
+#[cfg(test)]
+mod test_support;
 
 macro_rules! declare_hook_handles {
     ($vis:vis $handles:ident, $contract:ident; $($method:ident as $js_name:literal;)*) => {
@@ -44,6 +46,9 @@ macro_rules! declare_hooks {
     ) => {
         declare_hook_handles!($handles_vis $handles, $owner; $($method as $js_name;)*);
 
+        #[cfg(test)]
+        const ALL: &[tests::HookTest] = &[$(($js_name, tests::cases::$method)),*];
+
         impl $owner {
             $(
                 $(#[$meta])*
@@ -78,7 +83,7 @@ macro_rules! declare_hooks {
 
         // Every declared page hook needs a matching behavior check.
         #[cfg(test)]
-        const ALL: &[tests::HookTest] = &[$(($js_name, tests::$method)),*];
+        const ALL: &[tests::HookTest] = &[$(($js_name, tests::cases::$method)),*];
 
         impl $view<'_> {
             $(
