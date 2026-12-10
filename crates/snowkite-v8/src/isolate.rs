@@ -129,7 +129,7 @@ impl JsRuntime {
         let (html, character_set, decoder_core) = decode_html(&mut v8, bytes, content_type)?;
         let dom = DomHandle::new(&html, &state.page_url);
         let mut rt = Self::bind(v8, dom, host);
-        rt.bootstrap_dom_shim(state, character_set, decoder_core)?;
+        rt.bootstrap_dom_shim(state, &character_set, decoder_core)?;
         Ok((rt, html))
     }
 
@@ -429,12 +429,12 @@ fn decode_html(
     context: &mut V8Context,
     bytes: Vec<u8>,
     content_type: &str,
-) -> Result<(String, &'static str, Option<v8::Global<v8::Object>>), EvalError> {
+) -> Result<(String, String, Option<v8::Global<v8::Object>>), EvalError> {
     // The HTML parser and script scanner each discard the first BOM.
     // Keep it in the decoded text so a following BOM survives.
     if let Some((encoding, _)) = encoding_rs::Encoding::for_bom(&bytes) {
         let (html, _) = encoding.decode_without_bom_handling(&bytes);
-        return Ok((html.into_owned(), encoding.name(), None));
+        return Ok((html.into_owned(), encoding.name().to_owned(), None));
     }
 
     context.with_scope(|tc| {
@@ -466,9 +466,9 @@ fn decode_html(
         };
         let html = read_string("html")?;
         let label = read_string("charset")?;
-        let encoding = encoding_rs::Encoding::for_label(label.as_bytes())
-            .ok_or_else(|| EvalError::message(format!("unknown HTML encoding: {label}")))?;
-        Ok((html, encoding.name(), Some(v8::Global::new(tc, core))))
+        let character_set =
+            kitesurf_core::ks_encoding_name(&label).unwrap_or_else(|| "UTF-8".into());
+        Ok((html, character_set, Some(v8::Global::new(tc, core))))
     })
 }
 
