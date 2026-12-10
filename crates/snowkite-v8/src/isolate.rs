@@ -349,51 +349,45 @@ mod tests {
         assert_eq!(rt.eval_to_string("1 + 2").unwrap(), "3");
     }
 
+    fn dom_shim_runtime(url: &str) -> JsRuntime {
+        let state = InitialPageState::for_url(url);
+        let dom = DomHandle::new("<p></p>", &state.page_url);
+        JsRuntime::with_dom_shim(dom, &state, test_host()).unwrap()
+    }
+
     #[test]
     fn isolates_are_stateless_and_isolated() {
         // Sequential sessions on the same thread: drop rt_a before creating rt_b.
         {
-            let mut rt_a = JsRuntime::new(
-                DomHandle::new("<p>A</p>", "https://a.example/"),
-                test_host(),
-            );
+            let mut rt_a = dom_shim_runtime("https://a.example/");
             rt_a.eval_to_string("globalThis.shared = 42").unwrap();
             assert_eq!(rt_a.eval_to_string("globalThis.shared").unwrap(), "42");
             assert_eq!(
-                rt_a.eval_to_string("__ksCore.baseUrl()").unwrap(),
+                rt_a.eval_to_string("document.URL").unwrap(),
                 "https://a.example/"
             );
         }
         {
-            let mut rt_b = JsRuntime::new(
-                DomHandle::new("<p>B</p>", "https://b.example/"),
-                test_host(),
-            );
+            let mut rt_b = dom_shim_runtime("https://b.example/");
             assert_eq!(
                 rt_b.eval_to_string("typeof globalThis.shared").unwrap(),
                 "undefined"
             );
             assert_eq!(
-                rt_b.eval_to_string("__ksCore.baseUrl()").unwrap(),
+                rt_b.eval_to_string("document.URL").unwrap(),
                 "https://b.example/"
             );
         }
 
         // Concurrent sessions on separate threads.
         let t1 = std::thread::spawn(|| {
-            let mut rt = JsRuntime::new(
-                DomHandle::new("<p>T1</p>", "https://t1.example/"),
-                test_host(),
-            );
-            rt.eval_to_string("globalThis.tag = 't1'; __ksCore.baseUrl() + '|' + globalThis.tag")
+            let mut rt = dom_shim_runtime("https://t1.example/");
+            rt.eval_to_string("globalThis.tag = 't1'; document.URL + '|' + globalThis.tag")
                 .unwrap()
         });
         let t2 = std::thread::spawn(|| {
-            let mut rt = JsRuntime::new(
-                DomHandle::new("<p>T2</p>", "https://t2.example/"),
-                test_host(),
-            );
-            rt.eval_to_string("typeof globalThis.tag + '|' + __ksCore.baseUrl()")
+            let mut rt = dom_shim_runtime("https://t2.example/");
+            rt.eval_to_string("typeof globalThis.tag + '|' + document.URL")
                 .unwrap()
         });
         assert_eq!(t1.join().unwrap(), "https://t1.example/|t1");

@@ -1146,9 +1146,27 @@ fn cb_apply_ops(
 
 #[cfg(test)]
 mod tests {
-    use super::TextDecoderState;
+    use super::{create_core_object, TextDecoderState};
     use crate::host_callbacks::test_host;
     use crate::{DomHandle, InitialPageState, JsRuntime};
+
+    /// Call `function_source` with a fresh private core, as `initializePage` receives it.
+    fn call_with_core(rt: &mut JsRuntime, function_source: &str) -> String {
+        rt.with_scope(|scope| {
+            let core = create_core_object(scope);
+            let source = v8::String::new(scope, function_source).unwrap();
+            let function = v8::Script::compile(scope, source, None)
+                .and_then(|script| script.run(scope))
+                .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+                .expect("test source must evaluate to a function");
+            let receiver = v8::undefined(scope).into();
+            let result = function
+                .call(scope, receiver, &[core.into()])
+                .expect("core call must not throw");
+            Ok(result.to_rust_string_lossy(scope))
+        })
+        .unwrap()
+    }
 
     #[test]
     fn bridge_reads_and_mutates_kitesurf_dom() {
@@ -1158,25 +1176,27 @@ mod tests {
         );
         let mut rt = JsRuntime::new(dom, test_host());
 
-        assert_eq!(rt.eval_to_string("__ksCore.title()").unwrap(), "Snowkite");
         assert_eq!(
-            rt.eval_to_string("__ksCore.baseUrl()").unwrap(),
+            call_with_core(&mut rt, "(core) => core.title()"),
+            "Snowkite"
+        );
+        assert_eq!(
+            call_with_core(&mut rt, "(core) => core.baseUrl()"),
             "https://example.com/"
         );
 
-        let html = rt
-            .eval_to_string(
-                r#"
-                const app = __ksCore.getElementById("app");
-                __ksCore.setAttribute(app, "data-ready", "true");
-                const span = __ksCore.createElement("span");
-                const txt = __ksCore.createTextNode(" World");
-                __ksCore.appendChildNode(span, txt);
-                __ksCore.appendChildNode(app, span);
-                __ksCore.outerHtml(app);
-                "#,
-            )
-            .unwrap();
+        let html = call_with_core(
+            &mut rt,
+            r#"(core) => {
+                const app = core.getElementById("app");
+                core.setAttribute(app, "data-ready", "true");
+                const span = core.createElement("span");
+                const txt = core.createTextNode(" World");
+                core.appendChildNode(span, txt);
+                core.appendChildNode(app, span);
+                return core.outerHtml(app);
+            }"#,
+        );
 
         assert_eq!(
             html,
@@ -1199,19 +1219,18 @@ mod tests {
         );
         let mut rt = JsRuntime::new(dom, test_host());
 
-        let inner = rt
-            .eval_to_string(
-                r#"
-                const box = __ksCore.getElementById("box");
-                const child = __ksCore.getElementById("child");
-                __ksCore.removeAttribute(box, "data-tmp");
-                __ksCore.setNodeText(child, "updated");
-                const beforeRemove = __ksCore.innerHtml(box);
-                __ksCore.removeNode(child);
-                beforeRemove + "|" + __ksCore.outerHtml(box);
-                "#,
-            )
-            .unwrap();
+        let inner = call_with_core(
+            &mut rt,
+            r#"(core) => {
+                const box = core.getElementById("box");
+                const child = core.getElementById("child");
+                core.removeAttribute(box, "data-tmp");
+                core.setNodeText(child, "updated");
+                const beforeRemove = core.innerHtml(box);
+                core.removeNode(child);
+                return beforeRemove + "|" + core.outerHtml(box);
+            }"#,
+        );
 
         assert_eq!(inner, r#"<p id="child">updated</p>|<div id="box"></div>"#);
     }
