@@ -131,6 +131,13 @@ pub(crate) fn bind_page_core<'s>(
         cb_get_inline_property_value,
     );
 
+    bind_fn(
+        scope,
+        core_obj,
+        "percentEncodeAfterEncoding",
+        cb_percent_encode_after_encoding,
+    );
+
     // Resource, timer, & fetch hooks
     bind_fn(
         scope,
@@ -937,6 +944,20 @@ fn cb_get_inline_property_value(
         &mut rv,
         &kitesurf_core::get_inline_property_value(&css, &property),
     );
+}
+
+fn cb_percent_encode_after_encoding(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_>,
+) {
+    let encoding = arg_string(scope, &args, 0);
+    let input = arg_string(scope, &args, 1);
+    let set = u8::try_from(arg_u32(scope, &args, 2)).unwrap_or_default();
+    let space_as_plus = args.get(3).boolean_value(scope);
+    let encoded =
+        kitesurf_core::ks_percent_encode_after_encoding(&encoding, &input, set, space_as_plus);
+    set_string(scope, &mut rv, &encoded);
 }
 
 fn cb_text_encoding_name(
