@@ -303,8 +303,9 @@ mod tests {
 
         assert_eq!(host.borrow().next_timer_delay_ms(), Some(0));
         let timers = host.borrow().timers();
+        let mut hooks = rt.hooks().unwrap();
         let fired = advance(&timers, 50, 100, |due| {
-            rt.hooks().invoke_timer(due.id, due.keep_callback)
+            hooks.invoke_timer(due.id, due.keep_callback)
         })
         .unwrap();
         assert_eq!(fired, 5);

@@ -108,13 +108,11 @@ impl JsRuntime {
         let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
 
-        v8.isolate
-            .set_capture_stack_trace_for_uncaught_exceptions(true, 10);
-        v8.isolate
-            .set_promise_reject_callback(promise_reject_callback);
-        v8.isolate.set_slot(Rc::clone(&dom));
-        v8.isolate.set_slot(unhandled_rejections.clone());
-        v8.isolate.set_slot(host);
+        v8.enable_uncaught_stack_traces(10);
+        v8.set_promise_reject_callback(promise_reject_callback);
+        v8.set_slot(Rc::clone(&dom));
+        v8.set_slot(unhandled_rejections.clone());
+        v8.set_slot(host);
 
         Self {
             page_hooks: None,
@@ -142,9 +140,10 @@ impl JsRuntime {
         self.v8.with_scope(f)
     }
 
-    /// Access the private operations of this initialized DOM shim page.
-    pub fn hooks(&mut self) -> PageHooks<'_> {
-        PageHooks::new(&mut self.v8, self.page_hooks.as_ref())
+    /// Access the private page operations when this runtime booted the DOM shim.
+    pub fn hooks(&mut self) -> Option<PageHooks<'_>> {
+        let handles = self.page_hooks.as_ref()?;
+        Some(PageHooks::new(&mut self.v8, handles))
     }
 
     /// Borrow the underlying `kitesurf_core::DomHandle`.
@@ -346,6 +345,7 @@ mod tests {
     fn eval_basic_js() {
         let dom = DomHandle::new("<html><body>hello</body></html>", "https://example.com/");
         let mut rt = JsRuntime::new(dom, test_host());
+        assert!(rt.hooks().is_none());
         assert_eq!(rt.eval_to_string("1 + 2").unwrap(), "3");
     }
 
