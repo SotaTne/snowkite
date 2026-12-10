@@ -1,19 +1,15 @@
 //! RAII V8 isolate/context ownership, scoped execution, and `dom-shim` bootstrap.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
-use crate::bridge;
 use crate::dom_shim::hooks::{take_init_hooks, PageHookHandles, PageHooks};
 use crate::dom_shim::initialize::{decode_html, initialize_page};
 use crate::dom_shim::InitialPageState;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::host_callbacks::HostCallbacksHandle;
-use crate::snapshot::DOM_SHIM_SNAPSHOT;
-use crate::snapshot_gate::SnapshotKey;
 use crate::v8_context::V8Context;
 use crate::value::{JsCallArg, JsValue};
 
@@ -29,27 +25,17 @@ pub struct JsRuntime {
 }
 
 impl JsRuntime {
-    /// Create a fresh stateless V8 isolate and bind `dom` onto `globalThis.__ksCore`.
-    pub fn new(dom: DomHandle, host: HostCallbacksHandle) -> Self {
-        let mut rt = Self::create_raw(dom, v8::CreateParams::default(), SnapshotKey::Default, host);
-        rt.install_global_core_bridge();
-        rt
-    }
-
-    /// Create a fresh stateless V8 isolate from a pure-JS Startup Snapshot
-    /// (created by [`crate::create_js_snapshot`]) and bind `dom` onto
-    /// `globalThis.__ksCore`.
-    pub fn from_snapshot(
-        dom: DomHandle,
-        snapshot: impl Into<Cow<'static, [u8]>>,
-        host: HostCallbacksHandle,
-    ) -> Self {
-        let snapshot = snapshot.into();
-        let key = SnapshotKey::from_bytes(&snapshot, DOM_SHIM_SNAPSHOT);
-        let params = v8::CreateParams::default().snapshot_blob(v8::StartupData::from(snapshot));
-        let mut rt = Self::create_raw(dom, params, key, host);
-        rt.install_global_core_bridge();
-        rt
+    /// Create a plain V8 isolate without the DOM shim for crate tests.
+    #[cfg(test)]
+    pub(crate) fn new(dom: DomHandle, host: HostCallbacksHandle) -> Self {
+        Self::bind(
+            V8Context::new(
+                v8::CreateParams::default(),
+                crate::snapshot_gate::SnapshotKey::Default,
+            ),
+            dom,
+            host,
+        )
     }
 
     /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
@@ -95,15 +81,6 @@ impl JsRuntime {
         Ok((runtime, document.html))
     }
 
-    fn create_raw(
-        dom: DomHandle,
-        params: v8::CreateParams,
-        key: SnapshotKey,
-        host: HostCallbacksHandle,
-    ) -> Self {
-        Self::bind(V8Context::new(params, key), dom, host)
-    }
-
     fn bind(mut v8: V8Context, dom: DomHandle, host: HostCallbacksHandle) -> Self {
         let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
@@ -122,11 +99,6 @@ impl JsRuntime {
             unhandled_rejections,
             next_object_id: 1,
         }
-    }
-
-    fn install_global_core_bridge(&mut self) {
-        self.v8
-            .with_context(|scope| bridge::install_core_bridge(scope));
     }
 
     /// Enter this runtime's V8 context inside a `TryCatch` scope, execute `f`,

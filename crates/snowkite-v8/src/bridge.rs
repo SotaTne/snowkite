@@ -16,9 +16,11 @@ struct TextDecoderState {
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
 /// by the isolate's type-safe `Rc<DomHandle>` slot.
 ///
-/// For `dom-shim` runtimes, this object is passed as `core` to `initializePage(core, initialPageState)`
+/// This object is passed as `core` to `initializePage(core, initialPageState)`
 /// and is never attached to `globalThis`.
-pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+pub(crate) fn create_core_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::Object> {
     let core_obj = create_text_decoder_core(scope);
     bind_page_core(scope, core_obj);
     core_obj
@@ -149,15 +151,6 @@ pub(crate) fn bind_page_core<'s>(
     bind_fn(scope, core_obj, "clearTimer", cb_clear_timer);
     bind_fn(scope, core_obj, "enqueueFetch", cb_enqueue_fetch);
     bind_fn(scope, core_obj, "consoleCall", cb_console_call);
-}
-
-/// Install `globalThis.__ksCore` backed by the native `kitesurf_core::DomHandle`
-/// stored in the isolate's type-safe slot.
-pub fn install_core_bridge(scope: &mut v8::PinScope<'_, '_>) {
-    let core_obj = create_core_object(scope);
-    let global = scope.get_current_context().global(scope);
-    let key = v8::String::new(scope, "__ksCore").unwrap();
-    global.set(scope, key.into(), core_obj.into());
 }
 
 fn bind_fn<'s>(

@@ -9,22 +9,23 @@
 //! tested deterministically in isolation.
 
 use std::cell::Cell;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::Hasher;
 use std::marker::PhantomData;
 use std::sync::{Condvar, Mutex, MutexGuard};
 
 /// Identifies which V8 Startup Snapshot an isolate was booted from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SnapshotKey {
-    /// V8's built-in default snapshot (`JsRuntime::new`).
+    /// V8's built-in default snapshot, used by crate tests.
+    #[cfg(test)]
     Default,
     /// The build-time `DOM_SHIM_SNAPSHOT` (`JsRuntime::with_dom_shim*`).
     DomShim,
-    /// An arbitrary caller-supplied snapshot blob identified by its content hash.
+    /// A test snapshot blob from `create_js_snapshot`, identified by its content hash.
+    #[cfg(test)]
     Custom(u64),
 }
 
+#[cfg(test)]
 impl SnapshotKey {
     pub(crate) fn from_bytes(bytes: &[u8], dom_shim: &[u8]) -> Self {
         if bytes.len() == dom_shim.len()
@@ -37,7 +38,11 @@ impl SnapshotKey {
     }
 }
 
+#[cfg(test)]
 fn hash_bytes(bytes: &[u8]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::Hasher;
+
     let mut hasher = DefaultHasher::new();
     hasher.write(bytes);
     hasher.finish()
