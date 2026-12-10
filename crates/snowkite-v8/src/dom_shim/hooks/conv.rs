@@ -1,6 +1,6 @@
-//! Hook-specific Rust <-> V8 argument and return conversions for [`super::RuntimeHooks`].
+//! Hook-specific Rust <-> V8 argument and return conversions for the DOM shim.
 //!
-//! Scoped strictly to Snowkite's private `bootstrap.ts` hook contract (not a
+//! Scoped strictly to Snowkite's private DOM shim hook contracts (not a
 //! general-purpose JS serializer).
 
 use snowkite_state::StorageKind;
@@ -30,9 +30,6 @@ pub(crate) trait ToHookArgs {
 
 /// Convert a `v8::Value` returned by a private runtime hook back into a typed Rust value.
 pub(crate) trait FromHookReturn: Sized {
-    /// Value returned when the isolate was not booted with `dom-shim` hooks.
-    fn default_when_unhooked() -> Self;
-
     fn from_hook_return<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         val: v8::Local<'s, v8::Value>,
@@ -111,6 +108,15 @@ impl ToHookArg for Vec<u8> {
     }
 }
 
+impl ToHookArg for &v8::Global<v8::Object> {
+    fn to_hook_arg<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Result<v8::Local<'s, v8::Value>, EvalError> {
+        Ok(v8::Local::new(scope, self).into())
+    }
+}
+
 impl ToHookArgs for () {
     fn with_hook_args<'s, R, F>(
         self,
@@ -168,8 +174,6 @@ fn safe_to_rust_string<'s>(
 }
 
 impl FromHookReturn for () {
-    fn default_when_unhooked() -> Self {}
-
     fn from_hook_return<'s>(
         _scope: &mut v8::PinScope<'s, '_>,
         _val: v8::Local<'s, v8::Value>,
@@ -179,10 +183,6 @@ impl FromHookReturn for () {
 }
 
 impl FromHookReturn for Vec<String> {
-    fn default_when_unhooked() -> Self {
-        Vec::new()
-    }
-
     fn from_hook_return<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         val: v8::Local<'s, v8::Value>,
@@ -200,10 +200,6 @@ impl FromHookReturn for Vec<String> {
 }
 
 impl FromHookReturn for Vec<JsStorageOp> {
-    fn default_when_unhooked() -> Self {
-        Vec::new()
-    }
-
     fn from_hook_return<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         val: v8::Local<'s, v8::Value>,
@@ -243,10 +239,6 @@ impl FromHookReturn for Vec<JsStorageOp> {
 }
 
 impl FromHookReturn for Vec<PageLifecycleEvent> {
-    fn default_when_unhooked() -> Self {
-        Vec::new()
-    }
-
     fn from_hook_return<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         val: v8::Local<'s, v8::Value>,

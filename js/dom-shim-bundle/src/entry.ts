@@ -1,9 +1,10 @@
 import "./web-globals.ts";
 import "./text-decoder.ts";
 import { buildDocument, decodeHtmlBytes } from "../../../vendor/dom-shim/src/index.ts";
-import { registerBootstrapHook } from "./bootstrap.ts";
+import { createInitHooks } from "./bootstrap.ts";
+import { registerInitHooks } from "./hooks.ts";
 
-registerBootstrapHook(
+registerInitHooks(createInitHooks(
   (core, initialPageState) => buildDocument(core as never, {
     pageUrl: initialPageState.pageUrl,
     characterSet: initialPageState.characterSet,
@@ -15,4 +16,4 @@ registerBootstrapHook(
     getInlinePropertyValue: core.getInlinePropertyValue,
   }),
   decodeHtmlBytes,
-);
+));

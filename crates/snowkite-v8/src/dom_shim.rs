@@ -1,17 +1,12 @@
 //! `dom-shim` bootstrap specification and domain data types shared between
 //! Rust and `js/dom-shim-bundle`.
 //!
-//! This is a pure leaf module (no `impl JsRuntime`, no V8 FFI) so both
-//! `host_contract` and `isolate` can depend on it without cycles.
+pub(crate) mod hooks;
+pub(crate) mod initialize;
 
 use snowkite_state::StorageKind;
 
-/// One-shot global function registered in the V8 Startup Snapshot and invoked
-/// once per isolate to wire `dom-shim` + Web API extensions.
-pub(crate) const BOOTSTRAP_HOOK: &str = "__snowkiteBootstrapDom";
-pub(crate) const DECODE_HTML_HOOK: &str = "__snowkiteDecodeHtml";
-
-/// Initial page state passed to `bootstrapDom(core, initialPageState)` (`InitialPageState` in
+/// Initial page state passed to `initializePage(core, initialPageState)` (`InitialPageState` in
 /// `js/dom-shim-bundle/src/globals.ts`).
 #[derive(Debug, Clone, Default)]
 pub struct InitialPageState {
@@ -100,7 +95,7 @@ mod tests {
         // Internal bootstrap hooks must not leak to page scripts.
         assert_eq!(
             rt.eval_to_string(
-                "typeof globalThis.__ksCore + '|' + typeof globalThis.__snowkiteBootstrapDom"
+                "typeof globalThis.__ksCore + '|' + typeof globalThis.__snowkiteInitHooks"
             )
             .unwrap(),
             "undefined|undefined"

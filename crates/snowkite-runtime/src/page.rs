@@ -159,7 +159,7 @@ impl Page {
     }
 
     /// Access the typed private Rust -> JS runtime hooks for this page.
-    pub fn hooks(&mut self) -> snowkite_v8::RuntimeHooks<'_> {
+    pub fn hooks(&mut self) -> snowkite_v8::PageHooks<'_> {
         self.runtime.hooks()
     }
 

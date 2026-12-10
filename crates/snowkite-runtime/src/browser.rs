@@ -256,7 +256,7 @@ mod tests {
                       document.characterSet,
                       resultNode.firstChild.nodeValue,
                       globalThis.result,
-                      typeof __snowkiteDecodeHtml,
+                      typeof __snowkiteInitHooks,
                     ].join("|")
                     "#,
                 )

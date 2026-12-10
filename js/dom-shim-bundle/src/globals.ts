@@ -21,7 +21,7 @@ interface ComputedStyleProperty {
   unresolved?: string;
 }
 
-/** Private Rust host callbacks injected into `bootstrapDom` (never exposed on `globalThis`). */
+/** Private Rust host callbacks injected into `initializePage` (never exposed on `globalThis`). */
 export interface HostCore {
   scheduleTimer: (delayMs: number, repeat: boolean) => number;
   clearTimer: (id: number) => void;

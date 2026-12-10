@@ -8,7 +8,7 @@ use crate::text_decoder::{self, DecodeError, TextDecoderStreams};
 use crate::value::JsValue;
 
 #[derive(Default)]
-pub(crate) struct TextDecoderState {
+struct TextDecoderState {
     streams: TextDecoderStreams,
     owners: HashMap<u32, v8::Weak<v8::Object>>,
 }
@@ -16,7 +16,7 @@ pub(crate) struct TextDecoderState {
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
 /// by the isolate's type-safe `Rc<DomHandle>` slot.
 ///
-/// For `dom-shim` runtimes, this object is passed as `core` to `bootstrapDom(core, initialPageState)`
+/// For `dom-shim` runtimes, this object is passed as `core` to `initializePage(core, initialPageState)`
 /// and is never attached to `globalThis`.
 pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
     let core_obj = create_text_decoder_core(scope);
@@ -28,6 +28,9 @@ pub fn create_core_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s,
 pub(crate) fn create_text_decoder_core<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
+    if scope.get_slot::<TextDecoderState>().is_none() {
+        scope.set_slot(TextDecoderState::default());
+    }
     let core_obj = v8::Object::new(scope);
     bind_fn(scope, core_obj, "textEncodingName", cb_text_encoding_name);
     bind_fn(scope, core_obj, "decodeText", cb_decode_text);
