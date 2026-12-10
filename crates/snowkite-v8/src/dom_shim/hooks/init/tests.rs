@@ -5,9 +5,11 @@ use crate::snapshot_gate::SnapshotKey;
 use crate::{DomHandle, JsRuntime};
 
 test_hooks! {
-    fixture InitialPageState = InitialPageState::for_url("https://example.test/");
+    setup_each {
+        InitialPageState::for_url("https://example.test/")
+    }
 
-    fn decode_html(state) {
+    fn decode_html(state: &mut InitialPageState) {
         let bytes = b"<meta charset=shift_jis><p id=result>\x82\xa0</p>";
         let (mut runtime, html) =
             JsRuntime::with_html_bytes(bytes.to_vec(), "text/html", state, test_host()).unwrap();
@@ -24,7 +26,7 @@ test_hooks! {
         );
     }
 
-    fn initialize_page(state) {
+    fn initialize_page(state: &mut InitialPageState) {
         let dom = DomHandle::new("<title>Ready</title>", &state.page_url);
         let mut runtime = JsRuntime::with_dom_shim(dom, state, test_host()).unwrap();
 

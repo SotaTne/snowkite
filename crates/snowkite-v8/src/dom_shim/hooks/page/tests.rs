@@ -12,9 +12,11 @@ fn new_runtime() -> JsRuntime {
 }
 
 test_hooks! {
-    fixture JsRuntime = new_runtime();
+    setup_each {
+        new_runtime()
+    }
 
-    fn drain_cookie_writes(runtime) {
+    fn drain_cookie_writes(runtime: &mut JsRuntime) {
         runtime
             .eval_to_string("document.cookie = 'hook=1'")
             .unwrap();
@@ -22,7 +24,7 @@ test_hooks! {
         assert_eq!(writes, ["hook=1"]);
     }
 
-    fn set_cookie_string(runtime) {
+    fn set_cookie_string(runtime: &mut JsRuntime) {
         runtime
             .hooks()
             .unwrap()
@@ -31,7 +33,7 @@ test_hooks! {
         assert_eq!(runtime.eval_to_string("document.cookie").unwrap(), "hook=2");
     }
 
-    fn drain_storage_ops(runtime) {
+    fn drain_storage_ops(runtime: &mut JsRuntime) {
         runtime
             .eval_to_string("localStorage.setItem('hook', '3')")
             .unwrap();
@@ -46,7 +48,7 @@ test_hooks! {
         );
     }
 
-    fn drain_lifecycle_events(runtime) {
+    fn drain_lifecycle_events(runtime: &mut JsRuntime) {
         runtime
             .eval_to_string("document.open(); document.write('<p>Written</p>'); document.close()")
             .unwrap();
@@ -60,7 +62,7 @@ test_hooks! {
         );
     }
 
-    fn invoke_timer(runtime) {
+    fn invoke_timer(runtime: &mut JsRuntime) {
         let id = runtime
             .eval_to_string("setTimeout(() => { globalThis.timerResult = 'fired'; }, 0)")
             .unwrap()
@@ -70,7 +72,7 @@ test_hooks! {
         assert_eq!(runtime.eval_to_string("timerResult").unwrap(), "fired");
     }
 
-    fn resolve_fetch(runtime) {
+    fn resolve_fetch(runtime: &mut JsRuntime) {
         runtime
             .eval_to_string("fetch('/hook').then(r => r.text()).then(body => { globalThis.fetchBody = body; }); void 0")
             .unwrap();
@@ -90,7 +92,7 @@ test_hooks! {
         assert_eq!(runtime.eval_to_string("fetchBody").unwrap(), "ready");
     }
 
-    fn reject_fetch(runtime) {
+    fn reject_fetch(runtime: &mut JsRuntime) {
         runtime
             .eval_to_string(
                 "fetch('/hook').catch(error => { globalThis.fetchError = error.message; }); void 0",
