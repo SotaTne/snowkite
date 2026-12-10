@@ -25,4 +25,4 @@ pub use error::{RuntimeError, RuntimeResult};
 pub use event_loop::{run_until, run_until_idle, EventLoopOptions, EventLoopReport};
 pub use fetch::{FetchRequest, FetchResponse};
 pub use page::Page;
-pub use snowkite_v8::{JsCallArg, JsValue, PageHooks, PageLifecycleEvent, RuntimeHooks};
+pub use snowkite_v8::{JsCallArg, JsValue, PageLifecycleEvent};

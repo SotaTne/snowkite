@@ -355,10 +355,6 @@ mod tests {
             .unwrap();
         assert_eq!(greeting, "js:theme=dark");
 
-        let greeting_id = page.dom().get_element_by_id("greeting");
-        assert!(greeting_id >= 0);
-        assert_eq!(page.dom().text_content(greeting_id as u32), "js:theme=dark");
-
         assert_eq!(
             browser.state().cookies().get_all_cookies().unwrap().len(),
             2

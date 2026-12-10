@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use snowkite_state::{StateProvider, StorageKind};
-use snowkite_v8::{DomHandle, InitialPageState, JsRuntime, JsStorageOp};
+use snowkite_v8::{DomHandle, InitialPageState, JsRuntime, JsStorageOp, PageLifecycleEvent};
 use url::Url;
 
 use crate::console::ConsoleMessage;
 use crate::cookies::{apply_document_cookie_write, document_cookie_string};
 use crate::error::RuntimeResult;
-use crate::fetch::FetchRequest;
+use crate::fetch::{FetchRequest, FetchResponse};
 use crate::host::{PageHost, PageHostHandle};
 use crate::scripts::{scan_classic_scripts, ScriptSource};
 
@@ -159,8 +159,29 @@ impl Page {
         self.host.borrow_mut().drain_console_messages()
     }
 
-    /// Access the typed private Rust -> JS runtime hooks for this page.
-    pub fn hooks(&mut self) -> snowkite_v8::PageHooks<'_> {
+    /// Resolve the page's pending `fetch()` promise `id` with `response`.
+    pub(crate) fn resolve_fetch(&mut self, id: u32, response: FetchResponse) -> RuntimeResult<()> {
+        Ok(self.hooks().resolve_fetch(
+            id,
+            response.status,
+            &response.status_text,
+            &response.url,
+            &response.headers,
+            response.body,
+        )?)
+    }
+
+    /// Reject the page's pending `fetch()` promise `id` with a `TypeError`.
+    pub(crate) fn reject_fetch(&mut self, id: u32, message: &str) -> RuntimeResult<()> {
+        Ok(self.hooks().reject_fetch(id, message)?)
+    }
+
+    /// Drain document lifecycle events recorded by the DOM shim.
+    pub fn drain_lifecycle_events(&mut self) -> RuntimeResult<Vec<PageLifecycleEvent>> {
+        Ok(self.hooks().drain_lifecycle_events()?)
+    }
+
+    fn hooks(&mut self) -> snowkite_v8::PageHooks<'_> {
         self.runtime
             .hooks()
             .expect("Page boots the DOM shim before construction")
@@ -200,10 +221,6 @@ impl Page {
 
     pub fn title(&self) -> String {
         self.runtime.dom().title()
-    }
-
-    pub fn dom(&self) -> &DomHandle {
-        self.runtime.dom()
     }
 
     pub fn eval(&mut self, source: &str) -> RuntimeResult<snowkite_v8::JsValue> {
