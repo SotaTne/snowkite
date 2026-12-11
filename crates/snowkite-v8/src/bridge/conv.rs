@@ -1,11 +1,11 @@
-//! Conversions between JavaScript call arguments / return values and the
-//! Rust types used by typed `declare_core!` entries.
+//! Conversions between JavaScript values and the Rust types used by typed
+//! `declare_core!` entries.
 
 use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
-use super::{dom_from_scope, set_string, set_u32_array, string_from_value, u32_from_value};
+use super::{dom_from_scope, string_from_value, u32_array, u32_from_value};
 
 /// The JavaScript arguments of one call, read left to right.
 pub(super) struct CoreArgs<'a, 's> {
@@ -28,27 +28,37 @@ impl<'a, 's> CoreArgs<'a, 's> {
 }
 
 /// A parameter of a typed core function.
-///
-/// Context values such as the page DOM come from the isolate and read no
-/// argument. Other values convert [`CoreArgs::next_value`].
 pub(super) trait FromCoreCall: Sized {
     fn from_core_call(scope: &mut v8::PinScope<'_, '_>, args: &mut CoreArgs<'_, '_>) -> Self;
 }
 
 /// The page DOM, read from the isolate slot set when the runtime is bound.
+/// It reads no argument.
 impl FromCoreCall for Rc<DomHandle> {
     fn from_core_call(scope: &mut v8::PinScope<'_, '_>, _args: &mut CoreArgs<'_, '_>) -> Self {
         dom_from_scope(scope)
     }
 }
 
+/// A value converted from the next JavaScript argument.
+impl<T: FromJsValue> FromCoreCall for T {
+    fn from_core_call(scope: &mut v8::PinScope<'_, '_>, args: &mut CoreArgs<'_, '_>) -> Self {
+        T::from_js(scope, args.next_value())
+    }
+}
+
+/// A Rust value converted from one JavaScript value.
+pub(super) trait FromJsValue: Sized {
+    fn from_js(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> Self;
+}
+
 /// `ToUint32`. A missing argument is `undefined`, which becomes `0`.
 ///
 /// If the conversion throws, as it does for a Symbol, the exception reaches
 /// the JavaScript caller and the function still runs with `0`.
-impl FromCoreCall for u32 {
-    fn from_core_call(scope: &mut v8::PinScope<'_, '_>, args: &mut CoreArgs<'_, '_>) -> Self {
-        u32_from_value(scope, args.next_value())
+impl FromJsValue for u32 {
+    fn from_js(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> Self {
+        u32_from_value(scope, value)
     }
 }
 
@@ -56,108 +66,237 @@ impl FromCoreCall for u32 {
 ///
 /// If the conversion throws, as it does for a Symbol, the exception reaches
 /// the JavaScript caller and the function still runs with `""`.
-impl FromCoreCall for String {
-    fn from_core_call(scope: &mut v8::PinScope<'_, '_>, args: &mut CoreArgs<'_, '_>) -> Self {
-        string_from_value(scope, args.next_value())
+impl FromJsValue for String {
+    fn from_js(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> Self {
+        string_from_value(scope, value)
     }
 }
 
-/// The return value of a typed core function.
-pub(super) trait IntoCoreReturn {
-    fn set_return(self, scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>);
+/// The JavaScript value a typed core function returns.
+pub(super) trait IntoJsValue {
+    fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value>;
 }
 
-/// Returns `undefined`.
-impl IntoCoreReturn for () {
-    fn set_return(self, _scope: &mut v8::PinScope<'_, '_>, _rv: &mut v8::ReturnValue<'_>) {}
-}
-
-impl IntoCoreReturn for bool {
-    fn set_return(self, _scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>) {
-        rv.set_bool(self);
+/// `undefined`.
+impl IntoJsValue for () {
+    fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        v8::undefined(scope).into()
     }
 }
 
-impl IntoCoreReturn for i32 {
-    fn set_return(self, _scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>) {
-        rv.set_int32(self);
+impl IntoJsValue for bool {
+    fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        v8::Boolean::new(scope, self).into()
     }
 }
 
-impl IntoCoreReturn for u32 {
-    fn set_return(self, _scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>) {
-        rv.set_uint32(self);
+impl IntoJsValue for i32 {
+    fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        v8::Integer::new(scope, self).into()
     }
 }
 
-impl IntoCoreReturn for f64 {
-    fn set_return(self, _scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>) {
-        rv.set_double(self);
+impl IntoJsValue for u32 {
+    fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        v8::Integer::new_from_unsigned(scope, self).into()
     }
 }
 
-impl IntoCoreReturn for String {
-    fn set_return(self, scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>) {
-        set_string(scope, rv, &self);
+impl IntoJsValue for f64 {
+    fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        v8::Number::new(scope, self).into()
     }
 }
 
-/// Returns a JavaScript array of numbers.
-impl IntoCoreReturn for Vec<u32> {
-    fn set_return(self, scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>) {
-        set_u32_array(scope, rv, &self);
+/// A string, or `undefined` if it is too long for V8.
+impl IntoJsValue for String {
+    fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        match v8::String::new(scope, &self) {
+            Some(string) => string.into(),
+            None => v8::undefined(scope).into(),
+        }
+    }
+}
+
+/// An array of numbers.
+impl IntoJsValue for Vec<u32> {
+    fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        u32_array(scope, &self).into()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    //! Each probe reads its parameters through [`FromCoreCall`], records what
-    //! Rust received, and returns through [`IntoCoreReturn`], so a test sees
-    //! both sides of the boundary without a DOM function in between.
-
     use std::cell::RefCell;
-    use std::fmt::Debug;
     use std::rc::Rc;
 
     use super::super::bind_fn;
-    use super::{CoreArgs, FromCoreCall, IntoCoreReturn};
+    use super::{CoreArgs, FromCoreCall, FromJsValue, IntoJsValue};
     use crate::host_callbacks::test_host;
     use crate::{DomHandle, JsRuntime};
 
+    /// Run `f` in a fresh runtime. Exceptions are caught, not thrown.
+    fn with_scope(
+        f: impl FnOnce(&mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>),
+    ) {
+        let dom = DomHandle::new("<p></p>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom, test_host());
+        rt.with_scope(|scope| {
+            f(scope);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Evaluate a JavaScript expression.
+    fn js<'s>(scope: &mut v8::PinScope<'s, '_>, source: &str) -> v8::Local<'s, v8::Value> {
+        let source = v8::String::new(scope, source).unwrap();
+        v8::Script::compile(scope, source, None)
+            .and_then(|script| script.run(scope))
+            .expect("test expression must evaluate")
+    }
+
+    // FromJsValue
+
+    #[test]
+    fn u32_from_js_follows_to_uint32() {
+        with_scope(|scope| {
+            for (source, expected) in [
+                ("undefined", 0),
+                ("null", 0),
+                ("-1", u32::MAX),
+                ("2 ** 32", 0),
+                ("2 ** 32 + 5", 5),
+                ("1.9", 1),
+                ("NaN", 0),
+                ("Infinity", 0),
+                ("'12'", 12),
+                ("'x'", 0),
+            ] {
+                let value = js(scope, source);
+                assert_eq!(u32::from_js(scope, value), expected, "{source}");
+                assert!(!scope.has_caught(), "{source}");
+            }
+        });
+    }
+
+    #[test]
+    fn u32_from_js_is_0_when_the_conversion_throws() {
+        with_scope(|scope| {
+            let value = js(scope, "Symbol()");
+            assert_eq!(u32::from_js(scope, value), 0);
+            assert!(scope.has_caught());
+        });
+    }
+
+    #[test]
+    fn string_from_js_follows_to_string() {
+        with_scope(|scope| {
+            for (source, expected) in [
+                ("undefined", "undefined"),
+                ("null", "null"),
+                ("1.5", "1.5"),
+                ("({ toString() { return 'custom'; } })", "custom"),
+                ("'日本語'", "日本語"),
+            ] {
+                let value = js(scope, source);
+                assert_eq!(String::from_js(scope, value), expected, "{source}");
+                assert!(!scope.has_caught(), "{source}");
+            }
+        });
+    }
+
+    #[test]
+    fn string_from_js_is_empty_when_the_conversion_throws() {
+        with_scope(|scope| {
+            for source in ["Symbol()", "({ toString() { throw new RangeError(); } })"] {
+                let value = js(scope, source);
+                assert_eq!(String::from_js(scope, value), "", "{source}");
+                assert!(scope.has_caught(), "{source}");
+                scope.reset();
+            }
+        });
+    }
+
+    // IntoJsValue
+
+    #[test]
+    fn unit_into_js_is_undefined() {
+        with_scope(|scope| {
+            assert!(().into_js(scope).is_undefined());
+        });
+    }
+
+    #[test]
+    fn bool_into_js_is_a_boolean() {
+        with_scope(|scope| {
+            assert!(true.into_js(scope).is_true());
+            assert!(false.into_js(scope).is_false());
+        });
+    }
+
+    #[test]
+    fn i32_into_js_keeps_the_sign() {
+        with_scope(|scope| {
+            for value in [-1, i32::MIN, i32::MAX] {
+                let js_value = value.into_js(scope);
+                assert!(js_value.is_int32(), "{value}");
+                assert_eq!(js_value.int32_value(scope), Some(value));
+            }
+        });
+    }
+
+    #[test]
+    fn u32_into_js_keeps_values_above_i32_max() {
+        with_scope(|scope| {
+            for value in [0, u32::MAX] {
+                let js_value = value.into_js(scope);
+                assert!(js_value.is_uint32(), "{value}");
+                assert_eq!(js_value.uint32_value(scope), Some(value));
+            }
+        });
+    }
+
+    #[test]
+    fn f64_into_js_is_a_number() {
+        with_scope(|scope| {
+            let js_value = 0.5.into_js(scope);
+            assert!(js_value.is_number());
+            assert_eq!(js_value.number_value(scope), Some(0.5));
+        });
+    }
+
+    #[test]
+    fn string_into_js_is_a_string() {
+        with_scope(|scope| {
+            let js_value = String::from("日本語").into_js(scope);
+            assert!(js_value.is_string());
+            assert_eq!(js_value.to_rust_string_lossy(scope), "日本語");
+        });
+    }
+
+    #[test]
+    fn u32_vec_into_js_is_an_array_of_numbers() {
+        with_scope(|scope| {
+            let js_value = vec![0, u32::MAX].into_js(scope);
+            let array = v8::Local::<v8::Array>::try_from(js_value).expect("an array");
+            assert_eq!(array.length(), 2);
+            for (index, expected) in [0, u32::MAX].into_iter().enumerate() {
+                let item = array.get_index(scope, index as u32).unwrap();
+                assert!(item.is_uint32());
+                assert_eq!(item.uint32_value(scope), Some(expected));
+            }
+        });
+    }
+
+    // FromCoreCall
+
     thread_local! {
-        /// What the Rust side of the last probe call received, as `Debug` text.
-        static RECEIVED: RefCell<String> = const { RefCell::new(String::new()) };
+        static READ: RefCell<Option<(u32, String)>> = const { RefCell::new(None) };
     }
 
-    fn record(value: &impl Debug) {
-        RECEIVED.with(|received| *received.borrow_mut() = format!("{value:?}"));
-    }
-
-    /// Read one `T` and return it to JavaScript unchanged.
-    fn echo<T: FromCoreCall + IntoCoreReturn + Debug>(
-        scope: &mut v8::PinScope<'_, '_>,
-        args: v8::FunctionCallbackArguments<'_>,
-        mut rv: v8::ReturnValue<'_>,
-    ) {
-        let value = T::from_core_call(scope, &mut CoreArgs::new(&args));
-        record(&value);
-        value.set_return(scope, &mut rv);
-    }
-
-    /// Read `(u32, String)`.
-    fn u32_then_string(
-        scope: &mut v8::PinScope<'_, '_>,
-        args: v8::FunctionCallbackArguments<'_>,
-        _rv: v8::ReturnValue<'_>,
-    ) {
-        let mut args = CoreArgs::new(&args);
-        let number = u32::from_core_call(scope, &mut args);
-        let text = String::from_core_call(scope, &mut args);
-        record(&(number, text));
-    }
-
-    /// Read `(Rc<DomHandle>, u32)`.
-    fn dom_then_u32(
+    /// Read `(Rc<DomHandle>, u32, String)` as a typed core function does.
+    fn read_dom_u32_string(
         scope: &mut v8::PinScope<'_, '_>,
         args: v8::FunctionCallbackArguments<'_>,
         _rv: v8::ReturnValue<'_>,
@@ -165,152 +304,28 @@ mod tests {
         let mut args = CoreArgs::new(&args);
         let _dom = <Rc<DomHandle>>::from_core_call(scope, &mut args);
         let number = u32::from_core_call(scope, &mut args);
-        record(&number);
+        let text = String::from_core_call(scope, &mut args);
+        READ.with(|read| *read.borrow_mut() = Some((number, text)));
     }
 
-    macro_rules! returning {
-        ($($name:ident => $value:expr;)*) => {$(
-            fn $name(
-                scope: &mut v8::PinScope<'_, '_>,
-                _args: v8::FunctionCallbackArguments<'_>,
-                mut rv: v8::ReturnValue<'_>,
-            ) {
-                IntoCoreReturn::set_return($value, scope, &mut rv);
+    #[test]
+    fn core_call_reads_arguments_left_to_right() {
+        with_scope(|scope| {
+            let global = scope.get_current_context().global(scope);
+            bind_fn(scope, global, "read", read_dom_u32_string);
+            for (call, number, text) in [
+                // The DOM reads no argument, so 7 is the `u32`.
+                ("read(7, 'x')", 7, "x"),
+                // Missing arguments are `undefined`.
+                ("read(7)", 7, "undefined"),
+                ("read()", 0, "undefined"),
+                // Extra arguments are ignored.
+                ("read(7, 'x', 'extra')", 7, "x"),
+            ] {
+                js(scope, call);
+                let read = READ.with(|read| read.borrow_mut().take());
+                assert_eq!(read, Some((number, text.to_owned())), "{call}");
             }
-        )*};
-    }
-
-    returning! {
-        return_unit => ();
-        return_bool => true;
-        return_i32 => -1i32;
-        return_u32 => u32::MAX;
-        return_f64 => 0.5f64;
-        return_string => String::from("日本語");
-        return_u32_vec => vec![0u32, u32::MAX];
-    }
-
-    /// Evaluate `source` with the probes bound as globals. Returns
-    /// `String(result)` and what Rust last received.
-    fn eval(source: &str) -> (String, String) {
-        record(&"<not called>");
-        let dom = DomHandle::new("<p></p>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom, test_host());
-        let result = rt
-            .with_scope(|scope| {
-                let global = scope.get_current_context().global(scope);
-                bind_fn(scope, global, "echoU32", echo::<u32>);
-                bind_fn(scope, global, "echoString", echo::<String>);
-                bind_fn(scope, global, "u32ThenString", u32_then_string);
-                bind_fn(scope, global, "domThenU32", dom_then_u32);
-                bind_fn(scope, global, "returnUnit", return_unit);
-                bind_fn(scope, global, "returnBool", return_bool);
-                bind_fn(scope, global, "returnI32", return_i32);
-                bind_fn(scope, global, "returnU32", return_u32);
-                bind_fn(scope, global, "returnF64", return_f64);
-                bind_fn(scope, global, "returnString", return_string);
-                bind_fn(scope, global, "returnU32Vec", return_u32_vec);
-                let source = v8::String::new(scope, source).unwrap();
-                let result = v8::Script::compile(scope, source, None)
-                    .and_then(|script| script.run(scope))
-                    .expect("probe source must not throw");
-                Ok(result.to_rust_string_lossy(scope))
-            })
-            .unwrap();
-        let received = RECEIVED.with(|received| received.borrow().clone());
-        (result, received)
-    }
-
-    /// Call `call` and report its result, or the name of what it threw.
-    fn eval_call(call: &str) -> (String, String) {
-        eval(&format!(
-            "try {{ String({call}) }} catch (e) {{ 'threw ' + e.constructor.name }}"
-        ))
-    }
-
-    #[test]
-    fn u32_follows_to_uint32() {
-        for (argument, expected) in [
-            ("", "0"),
-            ("undefined", "0"),
-            ("null", "0"),
-            ("-1", "4294967295"),
-            ("2 ** 32", "0"),
-            ("2 ** 32 + 5", "5"),
-            ("1.9", "1"),
-            ("NaN", "0"),
-            ("Infinity", "0"),
-            ("'12'", "12"),
-            ("'x'", "0"),
-        ] {
-            let (result, received) = eval_call(&format!("echoU32({argument})"));
-            assert_eq!(result, expected, "echoU32({argument})");
-            assert_eq!(received, expected, "echoU32({argument}) in Rust");
-        }
-    }
-
-    #[test]
-    fn string_follows_to_string() {
-        for (argument, expected) in [
-            ("", "undefined"),
-            ("undefined", "undefined"),
-            ("null", "null"),
-            ("1.5", "1.5"),
-            ("{ toString() { return 'custom'; } }", "custom"),
-            ("'日本語'", "日本語"),
-        ] {
-            let (result, received) = eval_call(&format!("echoString({argument})"));
-            assert_eq!(result, expected, "echoString({argument})");
-            assert_eq!(
-                received,
-                format!("{expected:?}"),
-                "echoString({argument}) in Rust"
-            );
-        }
-    }
-
-    #[test]
-    fn a_throwing_conversion_reaches_js_while_rust_runs_with_the_default() {
-        assert_eq!(
-            eval_call("echoU32(Symbol())"),
-            ("threw TypeError".to_owned(), "0".to_owned())
-        );
-        assert_eq!(
-            eval_call("echoString(Symbol())"),
-            ("threw TypeError".to_owned(), "\"\"".to_owned())
-        );
-        assert_eq!(
-            eval_call("echoString({ toString() { throw new RangeError(); } })"),
-            ("threw RangeError".to_owned(), "\"\"".to_owned())
-        );
-    }
-
-    #[test]
-    fn arguments_are_read_left_to_right() {
-        assert_eq!(eval_call("u32ThenString(7, 'x')").1, "(7, \"x\")");
-        // A missing later argument is `undefined`.
-        assert_eq!(eval_call("u32ThenString(7)").1, "(7, \"undefined\")");
-        // Extra arguments are ignored.
-        assert_eq!(eval_call("u32ThenString(7, 'x', 'extra')").1, "(7, \"x\")");
-        // The DOM comes from the isolate and reads no argument.
-        assert_eq!(eval_call("domThenU32(7)").1, "7");
-    }
-
-    #[test]
-    fn return_values_become_js_values() {
-        for (call, expected) in [
-            ("typeof returnUnit()", "undefined"),
-            ("typeof returnBool() + ':' + returnBool()", "boolean:true"),
-            ("returnI32()", "-1"),
-            ("returnU32()", "4294967295"),
-            ("returnF64()", "0.5"),
-            ("returnString()", "日本語"),
-            (
-                "Array.isArray(returnU32Vec()) + ':' + JSON.stringify(returnU32Vec())",
-                "true:[0,4294967295]",
-            ),
-        ] {
-            assert_eq!(eval(call).0, expected, "{call}");
-        }
+        });
     }
 }

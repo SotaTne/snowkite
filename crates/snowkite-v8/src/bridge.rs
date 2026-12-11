@@ -25,7 +25,7 @@ fn text_decoder_state(isolate: &mut v8::Isolate) -> &mut TextDecoderState {
 
 mod conv;
 
-use conv::{CoreArgs, FromCoreCall, IntoCoreReturn};
+use conv::{CoreArgs, FromCoreCall, IntoJsValue};
 
 /// Declare the functions of the private `core` object that JavaScript calls.
 ///
@@ -48,8 +48,9 @@ use conv::{CoreArgs, FromCoreCall, IntoCoreReturn};
 /// Each parameter of a typed function is read by its [`FromCoreCall`]
 /// implementation in `conv.rs`: `Rc<DomHandle>` comes from the isolate,
 /// while `u32` and `String` take the next JavaScript argument from
-/// [`CoreArgs`], so JavaScript arguments are numbered left to right. The
-/// result is returned through [`IntoCoreReturn`]. The `parentId` entry above
+/// [`CoreArgs`] and convert it with `FromJsValue`, so JavaScript arguments
+/// are numbered left to right. The result becomes a JavaScript value through
+/// [`IntoJsValue`]. The `parentId` entry above
 /// expands to the same code as a hand-written callback:
 ///
 /// ```ignore
@@ -58,7 +59,7 @@ use conv::{CoreArgs, FromCoreCall, IntoCoreReturn};
 ///     let dom: Rc<DomHandle> = FromCoreCall::from_core_call(scope, &mut core_args); // dom_from_scope
 ///     let node_id: u32 = FromCoreCall::from_core_call(scope, &mut core_args); // arg_u32(.., 0)
 ///     let result: i32 = { dom.parent_id(node_id) };
-///     IntoCoreReturn::set_return(result, scope, &mut rv); // rv.set_int32(..)
+///     rv.set(IntoJsValue::into_js(result, scope)); // v8::Integer::new(..)
 /// }
 /// bind_fn(scope, core, "parentId", callback);
 /// ```
@@ -91,7 +92,7 @@ macro_rules! declare_core {
                 let mut core_args = CoreArgs::new(&args);
                 $(let $arg: $ty = FromCoreCall::from_core_call(scope, &mut core_args);)*
                 let result $(: $ret)? = $body;
-                IntoCoreReturn::set_return(result, scope, &mut rv);
+                rv.set(IntoJsValue::into_js(result, scope));
             }
             bind_fn($scope, $core, $js_name, callback);
         }
@@ -396,12 +397,16 @@ fn set_string(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>, va
 }
 
 fn set_u32_array(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>, values: &[u32]) {
+    rv.set(u32_array(scope, values).into());
+}
+
+fn u32_array<'s>(scope: &mut v8::PinScope<'s, '_>, values: &[u32]) -> v8::Local<'s, v8::Array> {
     let arr = v8::Array::new(scope, values.len() as i32);
     for (i, &v) in values.iter().enumerate() {
         let num = v8::Integer::new_from_unsigned(scope, v);
         arr.set_index(scope, i as u32, num.into());
     }
-    rv.set(arr.into());
+    arr
 }
 
 fn set_i32_array(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>, values: &[i32]) {
