@@ -3,7 +3,8 @@
 //! JS `fetch()` allocates a monotonic request ID via `core.enqueueFetch(...)`
 //! and returns a `Promise<Response>`. The host event loop drains pending
 //! [`FetchRequest`]s, performs HTTP I/O asynchronously, and settles each
-//! promise via `JsRuntime::resolve_fetch` / `JsRuntime::reject_fetch`.
+//! promise through the page's `resolveFetch` / `rejectFetch` hooks
+//! (`Page::resolve_fetch` / `Page::reject_fetch`).
 
 use std::collections::VecDeque;
 
