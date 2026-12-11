@@ -412,4 +412,34 @@ mod tests {
             "100|100|TypeError"
         );
     }
+
+    #[test]
+    fn dom_parser_parses_a_document_apart_from_the_page() {
+        let state = InitialPageState::for_url("https://example.test/");
+        let dom = DomHandle::new(r#"<body><p id="page">page</p></body>"#, &state.page_url);
+        let mut runtime = JsRuntime::with_dom_shim(dom, &state, test_host()).unwrap();
+
+        assert_eq!(
+            runtime
+                .eval_to_string(
+                    r#"
+                    const parsed = new DOMParser().parseFromString(
+                        '<p id="parsed">parsed</p><ul><li>a</li><li>b</li></ul>',
+                        'text/html',
+                    );
+                    parsed.body.appendChild(parsed.createElement('hr'));
+                    [
+                        parsed.getElementById('parsed').textContent,
+                        parsed.querySelectorAll('li').length,
+                        parsed.body.lastChild.nodeName,
+                        parsed.getElementById('page') === null,
+                        document.getElementById('parsed') === null,
+                        document.getElementById('page').textContent,
+                    ].join('|')
+                    "#,
+                )
+                .unwrap(),
+            "parsed|2|HR|true|true|page"
+        );
+    }
 }
