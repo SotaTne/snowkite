@@ -110,6 +110,7 @@ macro_rules! declare_core {
 
 declare_core! {
     /// Functions usable before a DOM exists, while `decodeHtml` runs.
+    /// The DOM slot is not set yet, so no entry here may take `Rc<DomHandle>`.
     pub(crate) fn bind_decoder_core {
         "textEncodingName" => cb_text_encoding_name;
         "decodeText" => cb_decode_text;
