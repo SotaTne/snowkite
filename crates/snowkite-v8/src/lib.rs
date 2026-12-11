@@ -18,5 +18,5 @@ pub use error::EvalError;
 pub use host_callbacks::{HostCallbacks, HostCallbacksHandle};
 pub use isolate::JsRuntime;
 pub use kitesurf_core::{DocScanner, DomHandle};
-pub use snapshot::{create_js_snapshot, init_v8, DOM_SHIM_SNAPSHOT};
+pub use snapshot::{init_v8, DOM_SHIM_SNAPSHOT};
 pub use value::{JsCallArg, JsValue};

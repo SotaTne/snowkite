@@ -1,9 +1,6 @@
-//! V8 Startup Snapshot embedding and creation (`DOM_SHIM_SNAPSHOT`, `create_js_snapshot`).
+//! V8 Startup Snapshot embedding (`DOM_SHIM_SNAPSHOT`).
 
 use std::sync::Once;
-
-use crate::error::{extract_exception, EvalError};
-use crate::snapshot_gate::acquire_creator;
 
 static V8_INIT: Once = Once::new();
 
@@ -21,77 +18,70 @@ pub fn init_v8() {
 pub static DOM_SHIM_SNAPSHOT: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/dom_shim.snapshot.bin"));
 
-/// Compile and execute a pure-JavaScript bootstrap bundle into a V8 Startup
-/// Snapshot blob.
-///
-/// Intended primarily for build-time snapshot generation (e.g. from a downstream
-/// `build.rs`, embedded via `include_bytes!`). For Kitesurf's `dom-shim`, use
-/// the pre-baked [`DOM_SHIM_SNAPSHOT`] via [`crate::JsRuntime::with_dom_shim`].
-///
-/// # Synchronization
-/// Waits for all live [`crate::JsRuntime`] instances in this process to drop
-/// before running V8's `SnapshotCreator`. Calling this on a thread that already
-/// holds a live [`crate::JsRuntime`] panics immediately instead of deadlocking.
-pub fn create_js_snapshot(bootstrap_js: &str) -> Result<Vec<u8>, EvalError> {
-    init_v8();
-    let _guard = acquire_creator();
-
-    let mut isolate = v8::Isolate::snapshot_creator(None, None);
-    let eval_result = {
-        v8::scope!(let handle_scope, &mut isolate);
-        let context = v8::Context::new(handle_scope, Default::default());
-        let run_result = {
-            let scope = &mut v8::ContextScope::new(handle_scope, context);
-            v8::tc_scope!(let try_catch, scope);
-
-            let Some(code) = v8::String::new(try_catch, bootstrap_js) else {
-                return Err(EvalError {
-                    message: "failed to allocate V8 snapshot source string".into(),
-                    stack: None,
-                });
-            };
-
-            match v8::Script::compile(try_catch, code, None)
-                .and_then(|script| script.run(try_catch))
-            {
-                Some(_) => {
-                    try_catch.perform_microtask_checkpoint();
-                    Ok(())
-                }
-                None => Err(extract_exception(try_catch)),
-            }
-        };
-
-        handle_scope.set_default_context(context);
-        run_result
-    };
-
-    if let Err(err) = eval_result {
-        // Consume the snapshot creator cleanly even on failure so V8 does not
-        // panic/leak when dropping an unfinalized snapshot isolate.
-        let _ = isolate.create_blob(v8::FunctionCodeHandling::Clear);
-        return Err(err);
-    }
-
-    let blob = isolate
-        .create_blob(v8::FunctionCodeHandling::Keep)
-        .ok_or_else(|| EvalError {
-            message: "V8 failed to serialize startup snapshot blob".into(),
-            stack: None,
-        })?;
-
-    Ok(blob.to_vec())
-}
-
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
 
     use super::*;
+    use crate::error::{extract_exception, EvalError};
     use crate::host_callbacks::test_host;
-    use crate::snapshot_gate::SnapshotKey;
+    use crate::snapshot_gate::{acquire_creator, SnapshotKey};
     use crate::v8_context::V8Context;
     use crate::{DomHandle, InitialPageState, JsRuntime};
+
+    /// Compile and execute a pure-JavaScript bootstrap into a V8 Startup
+    /// Snapshot blob, holding the snapshot gate so live isolates and the
+    /// `SnapshotCreator` never overlap.
+    fn create_js_snapshot(bootstrap_js: &str) -> Result<Vec<u8>, EvalError> {
+        init_v8();
+        let _guard = acquire_creator();
+
+        let mut isolate = v8::Isolate::snapshot_creator(None, None);
+        let eval_result = {
+            v8::scope!(let handle_scope, &mut isolate);
+            let context = v8::Context::new(handle_scope, Default::default());
+            let run_result = {
+                let scope = &mut v8::ContextScope::new(handle_scope, context);
+                v8::tc_scope!(let try_catch, scope);
+
+                let Some(code) = v8::String::new(try_catch, bootstrap_js) else {
+                    return Err(EvalError {
+                        message: "failed to allocate V8 snapshot source string".into(),
+                        stack: None,
+                    });
+                };
+
+                match v8::Script::compile(try_catch, code, None)
+                    .and_then(|script| script.run(try_catch))
+                {
+                    Some(_) => {
+                        try_catch.perform_microtask_checkpoint();
+                        Ok(())
+                    }
+                    None => Err(extract_exception(try_catch)),
+                }
+            };
+
+            handle_scope.set_default_context(context);
+            run_result
+        };
+
+        if let Err(err) = eval_result {
+            // Consume the snapshot creator cleanly even on failure so V8 does not
+            // panic/leak when dropping an unfinalized snapshot isolate.
+            let _ = isolate.create_blob(v8::FunctionCodeHandling::Clear);
+            return Err(err);
+        }
+
+        let blob = isolate
+            .create_blob(v8::FunctionCodeHandling::Keep)
+            .ok_or_else(|| EvalError {
+                message: "V8 failed to serialize startup snapshot blob".into(),
+                stack: None,
+            })?;
+
+        Ok(blob.to_vec())
+    }
 
     fn boot_snapshot(blob: Vec<u8>) -> V8Context {
         let key = SnapshotKey::from_bytes(&blob, DOM_SHIM_SNAPSHOT);
