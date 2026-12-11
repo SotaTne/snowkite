@@ -13,144 +13,200 @@ struct TextDecoderState {
     owners: HashMap<u32, v8::Weak<v8::Object>>,
 }
 
-/// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
-/// by the isolate's type-safe `Rc<DomHandle>` slot.
-///
-/// This object is passed as `core` to `initializePage(core, initialPageState)`
-/// and is never attached to `globalThis`.
-pub(crate) fn create_core_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    let core_obj = create_text_decoder_core(scope);
-    bind_page_core(scope, core_obj);
-    core_obj
-}
-
-/// Create the part of the private core that can be used before a DOM exists.
-pub(crate) fn create_text_decoder_core<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    if scope.get_slot::<TextDecoderState>().is_none() {
-        scope.set_slot(TextDecoderState::default());
+/// Return this isolate's decoder state, creating it on first use.
+fn text_decoder_state(isolate: &mut v8::Isolate) -> &mut TextDecoderState {
+    if isolate.get_slot::<TextDecoderState>().is_none() {
+        isolate.set_slot(TextDecoderState::default());
     }
-    let core_obj = v8::Object::new(scope);
-    bind_fn(scope, core_obj, "textEncodingName", cb_text_encoding_name);
-    bind_fn(scope, core_obj, "decodeText", cb_decode_text);
-    core_obj
+    isolate
+        .get_slot_mut::<TextDecoderState>()
+        .expect("decoder state was just inserted")
 }
 
-/// Add callbacks whose state becomes available when a page is bound.
-pub(crate) fn bind_page_core<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    core_obj: v8::Local<'s, v8::Object>,
-) {
-    // Tree metadata & reads
-    bind_fn(scope, core_obj, "documentNodeId", cb_document_node_id);
-    bind_fn(scope, core_obj, "baseEpoch", cb_base_epoch);
-    bind_fn(scope, core_obj, "title", cb_title);
-    bind_fn(scope, core_obj, "baseUrl", cb_base_url);
-    bind_fn(scope, core_obj, "nodeInfo", cb_node_info);
-    bind_fn(scope, core_obj, "nodeIdentity", cb_node_identity);
-    bind_fn(scope, core_obj, "attributeList", cb_attribute_list);
-    bind_fn(scope, core_obj, "idAttribute", cb_id_attribute);
-    bind_fn(scope, core_obj, "parentId", cb_parent_id);
-    bind_fn(scope, core_obj, "childIds", cb_child_ids);
-    bind_fn(scope, core_obj, "childCount", cb_child_count);
-    bind_fn(scope, core_obj, "childIdAt", cb_child_id_at);
-    bind_fn(scope, core_obj, "descendantsOf", cb_descendants_of);
-    bind_fn(
-        scope,
-        core_obj,
-        "isInclusiveAncestor",
-        cb_is_inclusive_ancestor,
-    );
+mod conv;
 
-    // Selectors & queries
-    bind_fn(scope, core_obj, "getElementById", cb_get_element_by_id);
-    bind_fn(scope, core_obj, "querySelector", cb_query_selector);
-    bind_fn(scope, core_obj, "querySelectorAll", cb_query_selector_all);
-    bind_fn(
-        scope,
-        core_obj,
-        "querySelectorAllInSubtree",
-        cb_query_selector_all_in_subtree,
-    );
-    bind_fn(scope, core_obj, "matchesInSubtree", cb_matches_in_subtree);
-    bind_fn(scope, core_obj, "closestInTree", cb_closest_in_tree);
+use conv::{CoreArgs, FromCoreCall, IntoJsValue};
 
-    // Mutations & serialization
-    bind_fn(scope, core_obj, "createElement", cb_create_element);
-    bind_fn(scope, core_obj, "createElementNS", cb_create_element_ns);
-    bind_fn(scope, core_obj, "createTextNode", cb_create_text_node);
-    bind_fn(scope, core_obj, "createComment", cb_create_comment);
-    bind_fn(scope, core_obj, "setCommentData", cb_set_comment_data);
-    bind_fn(scope, core_obj, "deepCloneNode", cb_deep_clone_node);
-    bind_fn(scope, core_obj, "appendChildNode", cb_append_child_node);
-    bind_fn(scope, core_obj, "insertBeforeNode", cb_insert_before_node);
-    bind_fn(scope, core_obj, "replaceChildNode", cb_replace_child_node);
-    bind_fn(scope, core_obj, "removeNode", cb_remove_node);
-    bind_fn(scope, core_obj, "dropNode", cb_drop_node);
-    bind_fn(scope, core_obj, "setAttribute", cb_set_attribute);
-    bind_fn(scope, core_obj, "removeAttribute", cb_remove_attribute);
-    bind_fn(scope, core_obj, "setNodeText", cb_set_node_text);
-    bind_fn(scope, core_obj, "textContent", cb_text_content);
-    bind_fn(scope, core_obj, "outerHTML", cb_outer_html);
-    bind_fn(scope, core_obj, "outerHtml", cb_outer_html);
-    bind_fn(scope, core_obj, "innerHTML", cb_inner_html);
-    bind_fn(scope, core_obj, "innerHtml", cb_inner_html);
-    bind_fn(scope, core_obj, "serializeXml", cb_serialize_xml);
-    bind_fn(scope, core_obj, "applyOps", cb_apply_ops);
+/// Declare the functions of the private `core` object that JavaScript calls.
+///
+/// Each block generates one function that adds its entries to a `core`
+/// object, always with this signature:
+///
+/// ```ignore
+/// fn bind_xxx<'s>(scope: &mut v8::PinScope<'s, '_>, core: v8::Local<'s, v8::Object>)
+/// ```
+///
+/// An entry is either a typed function or an existing V8 callback:
+///
+/// ```ignore
+/// "parentId" => |dom: Rc<DomHandle>, node_id: u32| -> i32 {
+///     dom.parent_id(node_id)
+/// };
+/// "decodeText" => cb_decode_text;
+/// ```
+///
+/// Each parameter of a typed function is read by its [`FromCoreCall`]
+/// implementation in `conv.rs`: `Rc<DomHandle>` comes from the isolate,
+/// while `u32` and `String` take the next JavaScript argument from
+/// [`CoreArgs`] and convert it with `FromJsValue`, so JavaScript arguments
+/// are numbered left to right. The result becomes a JavaScript value through
+/// [`IntoJsValue`]. The `parentId` entry above
+/// expands to the same code as a hand-written callback:
+///
+/// ```ignore
+/// fn callback(scope: &mut v8::PinScope<'_, '_>, args: v8::FunctionCallbackArguments<'_>, mut rv: v8::ReturnValue<'_>) {
+///     let mut core_args = CoreArgs::new(&args);
+///     let dom: Rc<DomHandle> = FromCoreCall::from_core_call(scope, &mut core_args); // dom_from_scope
+///     let node_id: u32 = FromCoreCall::from_core_call(scope, &mut core_args); // arg_u32(.., 0)
+///     let result: i32 = { dom.parent_id(node_id) };
+///     rv.set(IntoJsValue::into_js(result, scope)); // v8::Integer::new(..)
+/// }
+/// bind_fn(scope, core, "parentId", callback);
+/// ```
+///
+/// Use a V8 callback for functions that need the scope or raw JavaScript
+/// values, such as variadic arguments or JS objects.
+macro_rules! declare_core {
+    (
+        $(#[$meta:meta])*
+        $vis:vis fn $name:ident { $($entries:tt)* }
+    ) => {
+        $(#[$meta])*
+        $vis fn $name<'s>(scope: &mut v8::PinScope<'s, '_>, core: v8::Local<'s, v8::Object>) {
+            declare_core!(@bind scope, core; $($entries)*);
+        }
+    };
+    (@bind $scope:ident, $core:ident;) => {};
+    (
+        @bind $scope:ident, $core:ident;
+        $js_name:literal => |$($arg:ident: $ty:ty),* $(,)?| $(-> $ret:ty)? $body:block;
+        $($rest:tt)*
+    ) => {
+        {
+            #[allow(unused_variables, unused_mut)]
+            fn callback(
+                scope: &mut v8::PinScope<'_, '_>,
+                args: v8::FunctionCallbackArguments<'_>,
+                mut rv: v8::ReturnValue<'_>,
+            ) {
+                let mut core_args = CoreArgs::new(&args);
+                $(let $arg: $ty = FromCoreCall::from_core_call(scope, &mut core_args);)*
+                let result $(: $ret)? = $body;
+                rv.set(IntoJsValue::into_js(result, scope));
+            }
+            bind_fn($scope, $core, $js_name, callback);
+        }
+        declare_core!(@bind $scope, $core; $($rest)*);
+    };
+    (
+        @bind $scope:ident, $core:ident;
+        $js_name:literal => $callback:path;
+        $($rest:tt)*
+    ) => {
+        bind_fn($scope, $core, $js_name, $callback);
+        declare_core!(@bind $scope, $core; $($rest)*);
+    };
+}
 
-    // Shadow DOM & detached roots
-    bind_fn(scope, core_obj, "attachShadow", cb_attach_shadow);
-    bind_fn(scope, core_obj, "shadowRootId", cb_shadow_root_id);
-    bind_fn(scope, core_obj, "shadowHostId", cb_shadow_host_id);
-    bind_fn(
-        scope,
-        core_obj,
-        "containingShadowRootId",
-        cb_containing_shadow_root_id,
-    );
-    bind_fn(scope, core_obj, "assignedSlotOf", cb_assigned_slot_of);
-    bind_fn(scope, core_obj, "assignedNodesOf", cb_assigned_nodes_of);
-    bind_fn(scope, core_obj, "detachedRoots", cb_detached_roots);
+declare_core! {
+    /// Functions usable before a DOM exists, while `decodeHtml` runs.
+    /// The DOM slot is not set yet, so no entry here may take `Rc<DomHandle>`.
+    pub(crate) fn bind_decoder_core {
+        "textEncodingName" => cb_text_encoding_name;
+        "decodeText" => cb_decode_text;
+    }
+}
 
-    // Style & layout
-    bind_fn(scope, core_obj, "layoutMode", cb_layout_mode);
-    bind_fn(scope, core_obj, "viewportSize", cb_viewport_size);
-    bind_fn(scope, core_obj, "matchMedia", cb_match_media);
-    bind_fn(scope, core_obj, "computedStyle", cb_computed_style);
-    bind_fn(
-        scope,
-        core_obj,
-        "computedStyleValue",
-        cb_computed_style_value,
-    );
-    bind_fn(
-        scope,
-        core_obj,
-        "getInlinePropertyValue",
-        cb_get_inline_property_value,
-    );
+declare_core! {
+    /// Functions added to the same `core` when `initializePage` builds the page.
+    pub(crate) fn bind_page_core {
+        // Tree metadata & reads
+        "documentNodeId" => |dom: Rc<DomHandle>| -> u32 { dom.document_node_id() };
+        "baseEpoch" => |dom: Rc<DomHandle>| -> f64 { dom.base_epoch() };
+        "title" => |dom: Rc<DomHandle>| -> String { dom.title() };
+        "baseUrl" => |dom: Rc<DomHandle>| -> String { dom.base_url() };
+        "nodeInfo" => cb_node_info;
+        "nodeIdentity" => cb_node_identity;
+        "attributeList" => cb_attribute_list;
+        "idAttribute" => cb_id_attribute;
+        "parentId" => |dom: Rc<DomHandle>, node_id: u32| -> i32 { dom.parent_id(node_id) };
+        "childIds" => |dom: Rc<DomHandle>, node_id: u32| -> Vec<u32> { dom.child_ids(node_id) };
+        "childCount" => |dom: Rc<DomHandle>, node_id: u32| -> u32 { dom.child_count(node_id) };
+        "childIdAt" => |dom: Rc<DomHandle>, node_id: u32, index: u32| -> i32 {
+            dom.child_id_at(node_id, index)
+        };
+        "descendantsOf" => cb_descendants_of;
+        "isInclusiveAncestor" => |dom: Rc<DomHandle>, ancestor: u32, node: u32| -> bool {
+            dom.is_inclusive_ancestor(ancestor, node)
+        };
 
-    bind_fn(
-        scope,
-        core_obj,
-        "percentEncodeAfterEncoding",
-        cb_percent_encode_after_encoding,
-    );
+        // Selectors & queries
+        "getElementById" => |dom: Rc<DomHandle>, id: String| -> i32 { dom.get_element_by_id(&id) };
+        "querySelector" => cb_query_selector;
+        "querySelectorAll" => cb_query_selector_all;
+        "querySelectorAllInSubtree" => cb_query_selector_all_in_subtree;
+        "matchesInSubtree" => cb_matches_in_subtree;
+        "closestInTree" => cb_closest_in_tree;
 
-    // Resource, timer, & fetch hooks
-    bind_fn(
-        scope,
-        core_obj,
-        "pumpResourceMessages",
-        cb_pump_resource_messages,
-    );
-    bind_fn(scope, core_obj, "scheduleTimer", cb_schedule_timer);
-    bind_fn(scope, core_obj, "clearTimer", cb_clear_timer);
-    bind_fn(scope, core_obj, "enqueueFetch", cb_enqueue_fetch);
-    bind_fn(scope, core_obj, "consoleCall", cb_console_call);
+        // Mutations & serialization
+        "createElement" => |dom: Rc<DomHandle>, tag: String| -> u32 { dom.create_element(&tag) };
+        "createElementNS" => cb_create_element_ns;
+        "createTextNode" => |dom: Rc<DomHandle>, text: String| -> u32 { dom.create_text_node(&text) };
+        "createComment" => |dom: Rc<DomHandle>, text: String| -> u32 { dom.create_comment(&text) };
+        "setCommentData" => cb_set_comment_data;
+        "deepCloneNode" => cb_deep_clone_node;
+        "appendChildNode" => |dom: Rc<DomHandle>, parent: u32, child: u32| -> bool {
+            dom.append_child_node(parent, child)
+        };
+        "insertBeforeNode" => cb_insert_before_node;
+        "replaceChildNode" => cb_replace_child_node;
+        "removeNode" => |dom: Rc<DomHandle>, node_id: u32| -> bool { dom.remove_node(node_id) };
+        "dropNode" => |dom: Rc<DomHandle>, node_id: u32| -> bool { dom.drop_node(node_id) };
+        "setAttribute" => |dom: Rc<DomHandle>, node_id: u32, name: String, value: String| -> bool {
+            dom.set_attribute(node_id, &name, &value)
+        };
+        "removeAttribute" => |dom: Rc<DomHandle>, node_id: u32, name: String| -> bool {
+            dom.remove_attribute(node_id, &name)
+        };
+        "setNodeText" => |dom: Rc<DomHandle>, node_id: u32, text: String| -> bool {
+            dom.set_node_text(node_id, &text)
+        };
+        "textContent" => |dom: Rc<DomHandle>, node_id: u32| -> String { dom.text_content(node_id) };
+        "outerHTML" => cb_outer_html;
+        "outerHtml" => cb_outer_html;
+        "innerHTML" => cb_inner_html;
+        "innerHtml" => cb_inner_html;
+        "serializeXml" => cb_serialize_xml;
+        "applyOps" => cb_apply_ops;
+
+        // Shadow DOM & detached roots
+        "attachShadow" => cb_attach_shadow;
+        "shadowRootId" => |dom: Rc<DomHandle>, host_id: u32| -> i32 { dom.shadow_root_id(host_id) };
+        "shadowHostId" => cb_shadow_host_id;
+        "containingShadowRootId" => cb_containing_shadow_root_id;
+        "assignedSlotOf" => cb_assigned_slot_of;
+        "assignedNodesOf" => cb_assigned_nodes_of;
+        "detachedRoots" => cb_detached_roots;
+
+        // Style & layout
+        "layoutMode" => cb_layout_mode;
+        "viewportSize" => cb_viewport_size;
+        "matchMedia" => |dom: Rc<DomHandle>, query: String| -> bool { dom.match_media(&query) };
+        "computedStyle" => cb_computed_style;
+        "computedStyleValue" => cb_computed_style_value;
+        "getInlinePropertyValue" => |css: String, property: String| -> String {
+            kitesurf_core::get_inline_property_value(&css, &property)
+        };
+
+        "percentEncodeAfterEncoding" => cb_percent_encode_after_encoding;
+
+        // Resource, timer, & fetch hooks
+        "pumpResourceMessages" => cb_pump_resource_messages;
+        "scheduleTimer" => cb_schedule_timer;
+        "clearTimer" => cb_clear_timer;
+        "enqueueFetch" => cb_enqueue_fetch;
+        "consoleCall" => cb_console_call;
+    }
 }
 
 fn bind_fn<'s>(
@@ -293,7 +349,12 @@ fn arg_string(
     args: &v8::FunctionCallbackArguments<'_>,
     idx: i32,
 ) -> String {
-    args.get(idx)
+    string_from_value(scope, args.get(idx))
+}
+
+/// `ToString`, or `""` if the conversion throws.
+fn string_from_value(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> String {
+    value
         .to_string(scope)
         .map(|s| s.to_rust_string_lossy(scope))
         .unwrap_or_default()
@@ -304,7 +365,12 @@ fn arg_u32(
     args: &v8::FunctionCallbackArguments<'_>,
     idx: i32,
 ) -> u32 {
-    args.get(idx).uint32_value(scope).unwrap_or(0)
+    u32_from_value(scope, args.get(idx))
+}
+
+/// `ToUint32`, or `0` if the conversion throws.
+fn u32_from_value(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> u32 {
+    value.uint32_value(scope).unwrap_or(0)
 }
 
 fn arg_u32_vec(
@@ -332,12 +398,16 @@ fn set_string(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>, va
 }
 
 fn set_u32_array(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>, values: &[u32]) {
+    rv.set(u32_array(scope, values).into());
+}
+
+fn u32_array<'s>(scope: &mut v8::PinScope<'s, '_>, values: &[u32]) -> v8::Local<'s, v8::Array> {
     let arr = v8::Array::new(scope, values.len() as i32);
     for (i, &v) in values.iter().enumerate() {
         let num = v8::Integer::new_from_unsigned(scope, v);
         arr.set_index(scope, i as u32, num.into());
     }
-    rv.set(arr.into());
+    arr
 }
 
 fn set_i32_array(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue<'_>, values: &[i32]) {
@@ -375,42 +445,6 @@ fn set_json_result(
         Ok(None) => rv.set_null(),
         Err(msg) => throw_error(scope, &msg),
     }
-}
-
-fn cb_document_node_id(
-    scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    rv.set_uint32(dom.document_node_id());
-}
-
-fn cb_base_epoch(
-    scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    rv.set_double(dom.base_epoch());
-}
-
-fn cb_title(
-    scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    set_string(scope, &mut rv, &dom.title());
-}
-
-fn cb_base_url(
-    scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    set_string(scope, &mut rv, &dom.base_url());
 }
 
 fn cb_node_info(
@@ -456,48 +490,6 @@ fn cb_id_attribute(
     }
 }
 
-fn cb_parent_id(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    rv.set_int32(dom.parent_id(node_id));
-}
-
-fn cb_child_count(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    rv.set_uint32(dom.child_count(node_id));
-}
-
-fn cb_child_id_at(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    let index = arg_u32(scope, &args, 1);
-    rv.set_int32(dom.child_id_at(node_id, index));
-}
-
-fn cb_child_ids(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    let ids = dom.child_ids(node_id);
-    set_u32_array(scope, &mut rv, &ids);
-}
-
 fn cb_descendants_of(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
@@ -507,27 +499,6 @@ fn cb_descendants_of(
     let node_id = arg_u32(scope, &args, 0);
     let ids = dom.descendants_of(node_id);
     set_u32_array(scope, &mut rv, &ids);
-}
-
-fn cb_is_inclusive_ancestor(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let ancestor = arg_u32(scope, &args, 0);
-    let node = arg_u32(scope, &args, 1);
-    rv.set_bool(dom.is_inclusive_ancestor(ancestor, node));
-}
-
-fn cb_get_element_by_id(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let id = arg_string(scope, &args, 0);
-    rv.set_int32(dom.get_element_by_id(&id));
 }
 
 fn cb_query_selector(
@@ -598,16 +569,6 @@ fn cb_closest_in_tree(
     }
 }
 
-fn cb_create_element(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let tag = arg_string(scope, &args, 0);
-    rv.set_uint32(dom.create_element(&tag));
-}
-
 fn cb_create_element_ns(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
@@ -617,26 +578,6 @@ fn cb_create_element_ns(
     let ns = arg_string(scope, &args, 0);
     let qname = arg_string(scope, &args, 1);
     rv.set_uint32(dom.create_element_ns(&ns, &qname));
-}
-
-fn cb_create_text_node(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let text = arg_string(scope, &args, 0);
-    rv.set_uint32(dom.create_text_node(&text));
-}
-
-fn cb_create_comment(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let text = arg_string(scope, &args, 0);
-    rv.set_uint32(dom.create_comment(&text));
 }
 
 fn cb_set_comment_data(
@@ -660,17 +601,6 @@ fn cb_deep_clone_node(
     rv.set_uint32(dom.deep_clone_node(node_id));
 }
 
-fn cb_append_child_node(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let parent = arg_u32(scope, &args, 0);
-    let child = arg_u32(scope, &args, 1);
-    rv.set_bool(dom.append_child_node(parent, child));
-}
-
 fn cb_insert_before_node(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
@@ -692,70 +622,6 @@ fn cb_replace_child_node(
     let new_child = arg_u32(scope, &args, 0);
     let old_child = arg_u32(scope, &args, 1);
     rv.set_bool(dom.replace_child_node(new_child, old_child));
-}
-
-fn cb_remove_node(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    rv.set_bool(dom.remove_node(node_id));
-}
-
-fn cb_drop_node(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    rv.set_bool(dom.drop_node(node_id));
-}
-
-fn cb_set_attribute(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    let name = arg_string(scope, &args, 1);
-    let value = arg_string(scope, &args, 2);
-    rv.set_bool(dom.set_attribute(node_id, &name, &value));
-}
-
-fn cb_remove_attribute(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    let name = arg_string(scope, &args, 1);
-    rv.set_bool(dom.remove_attribute(node_id, &name));
-}
-
-fn cb_set_node_text(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    let text = arg_string(scope, &args, 1);
-    rv.set_bool(dom.set_node_text(node_id, &text));
-}
-
-fn cb_text_content(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let node_id = arg_u32(scope, &args, 0);
-    set_string(scope, &mut rv, &dom.text_content(node_id));
 }
 
 fn cb_outer_html(
@@ -801,16 +667,6 @@ fn cb_attach_shadow(
     let host_id = arg_u32(scope, &args, 0);
     let mode = arg_string(scope, &args, 1);
     rv.set_int32(dom.attach_shadow(host_id, &mode));
-}
-
-fn cb_shadow_root_id(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let host_id = arg_u32(scope, &args, 0);
-    rv.set_int32(dom.shadow_root_id(host_id));
 }
 
 fn cb_shadow_host_id(
@@ -884,16 +740,6 @@ fn cb_viewport_size(
     set_u32_array(scope, &mut rv, &size);
 }
 
-fn cb_match_media(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let dom = dom_from_scope(scope);
-    let query = arg_string(scope, &args, 0);
-    rv.set_bool(dom.match_media(&query));
-}
-
 fn cb_computed_style(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
@@ -923,20 +769,6 @@ fn cb_computed_style_value(
         Some(value) => set_string(scope, &mut rv, &value),
         None => rv.set_null(),
     }
-}
-
-fn cb_get_inline_property_value(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_>,
-) {
-    let css = arg_string(scope, &args, 0);
-    let property = arg_string(scope, &args, 1);
-    set_string(
-        scope,
-        &mut rv,
-        &kitesurf_core::get_inline_property_value(&css, &property),
-    );
 }
 
 fn cb_percent_encode_after_encoding(
@@ -998,7 +830,7 @@ fn cb_decode_text(
         return;
     };
 
-    let state = scope.get_slot_mut::<TextDecoderState>().unwrap();
+    let state = text_decoder_state(scope);
     let active = state.streams.remove(&id);
     let lifetime = state.owners.remove(&id);
     let mut decoder = match active {
@@ -1029,7 +861,7 @@ fn cb_decode_text(
                 }),
             )
         });
-        let state = scope.get_slot_mut::<TextDecoderState>().unwrap();
+        let state = text_decoder_state(scope);
         state.streams.insert(id, decoder);
         state.owners.insert(id, lifetime);
     }
@@ -1139,14 +971,16 @@ fn cb_apply_ops(
 
 #[cfg(test)]
 mod tests {
-    use super::{create_core_object, TextDecoderState};
+    use super::{bind_decoder_core, bind_page_core, TextDecoderState};
     use crate::host_callbacks::test_host;
     use crate::{DomHandle, InitialPageState, JsRuntime};
 
     /// Call `function_source` with a fresh private core, as `initializePage` receives it.
     fn call_with_core(rt: &mut JsRuntime, function_source: &str) -> String {
         rt.with_scope(|scope| {
-            let core = create_core_object(scope);
+            let core = v8::Object::new(scope);
+            bind_decoder_core(scope, core);
+            bind_page_core(scope, core);
             let source = v8::String::new(scope, function_source).unwrap();
             let function = v8::Script::compile(scope, source, None)
                 .and_then(|script| script.run(scope))

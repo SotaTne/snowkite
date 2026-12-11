@@ -31,7 +31,8 @@ pub(crate) fn decode_html(
     }
 
     let core = context.with_context(|scope| {
-        let core = bridge::create_text_decoder_core(scope);
+        let core = v8::Object::new(scope);
+        bridge::bind_decoder_core(scope, core);
         v8::Global::new(scope, core)
     });
     let decoded = init.decode_html(context, &core, bytes, content_type)?;
@@ -58,7 +59,9 @@ pub(crate) fn initialize_page(
             core
         }
         None => {
-            let object = bridge::create_core_object(scope);
+            let object = v8::Object::new(scope);
+            bridge::bind_decoder_core(scope, object);
+            bridge::bind_page_core(scope, object);
             v8::Global::new(scope, object)
         }
     });
