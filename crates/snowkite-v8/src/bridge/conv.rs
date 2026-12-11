@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
-use super::{dom_from_scope, string_from_value, u32_array, u32_from_value};
+use super::{dom_from_scope, string_from_value, throw_error, u32_array, u32_from_value};
 
 /// The JavaScript arguments of one call, read left to right.
 pub(super) struct CoreArgs<'a, 's> {
@@ -72,6 +72,46 @@ impl FromJsValue for String {
     }
 }
 
+/// `ToNumber`, or `NaN` if the conversion throws.
+impl FromJsValue for f64 {
+    fn from_js(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> Self {
+        value.number_value(scope).unwrap_or(f64::NAN)
+    }
+}
+
+/// `None` for `undefined` and `null`, as wasm-bindgen reads `Option<f64>`.
+/// Any other value is converted as `f64`.
+impl FromJsValue for Option<f64> {
+    fn from_js(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> Self {
+        if value.is_null_or_undefined() {
+            None
+        } else {
+            Some(f64::from_js(scope, value))
+        }
+    }
+}
+
+/// The elements of a `Float64Array` or an array, each converted as `f64`.
+/// Any other value is empty.
+impl FromJsValue for Vec<f64> {
+    fn from_js(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> Self {
+        let len = if let Ok(array) = v8::Local::<v8::Float64Array>::try_from(value) {
+            array.length()
+        } else if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
+            array.length() as usize
+        } else {
+            return Vec::new();
+        };
+        let object = v8::Local::<v8::Object>::try_from(value).expect("an array is an object");
+        (0..len as u32)
+            .map(|index| match object.get_index(scope, index) {
+                Some(item) => f64::from_js(scope, item),
+                None => f64::NAN,
+            })
+            .collect()
+    }
+}
+
 /// The JavaScript value a typed core function returns.
 pub(super) trait IntoJsValue {
     fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value>;
@@ -122,6 +162,32 @@ impl IntoJsValue for String {
 impl IntoJsValue for Vec<u32> {
     fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
         u32_array(scope, &self).into()
+    }
+}
+
+/// An array of numbers.
+impl IntoJsValue for Vec<f64> {
+    fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        let array = v8::Array::new(scope, self.len() as i32);
+        for (index, value) in self.into_iter().enumerate() {
+            let number = v8::Number::new(scope, value);
+            array.set_index(scope, index as u32, number.into());
+        }
+        array.into()
+    }
+}
+
+/// The `Ok` value, or for `Err` an `Error` with the message thrown to the
+/// JavaScript caller.
+impl<T: IntoJsValue> IntoJsValue for Result<T, String> {
+    fn into_js<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        match self {
+            Ok(value) => value.into_js(scope),
+            Err(message) => {
+                throw_error(scope, &message);
+                v8::undefined(scope).into()
+            }
+        }
     }
 }
 
@@ -218,6 +284,60 @@ mod tests {
         });
     }
 
+    #[test]
+    fn f64_from_js_follows_to_number() {
+        with_scope(|scope| {
+            for (source, expected) in [
+                ("1.5", 1.5),
+                ("-0.25", -0.25),
+                ("'2'", 2.0),
+                ("null", 0.0),
+                ("true", 1.0),
+            ] {
+                let value = js(scope, source);
+                assert_eq!(f64::from_js(scope, value), expected, "{source}");
+            }
+            for source in ["undefined", "'x'"] {
+                let value = js(scope, source);
+                assert!(f64::from_js(scope, value).is_nan(), "{source}");
+            }
+            let value = js(scope, "Symbol()");
+            assert!(f64::from_js(scope, value).is_nan());
+            assert!(scope.has_caught());
+        });
+    }
+
+    #[test]
+    fn optional_f64_from_js_is_none_for_undefined_and_null() {
+        with_scope(|scope| {
+            for (source, expected) in [
+                ("undefined", None),
+                ("null", None),
+                ("0", Some(0.0)),
+                ("2.5", Some(2.5)),
+            ] {
+                let value = js(scope, source);
+                assert_eq!(<Option<f64>>::from_js(scope, value), expected, "{source}");
+            }
+        });
+    }
+
+    #[test]
+    fn f64_vec_from_js_reads_float64_arrays_and_arrays() {
+        with_scope(|scope| {
+            for (source, expected) in [
+                ("new Float64Array([1.5, -2])", vec![1.5, -2.0]),
+                ("[1.5, '2']", vec![1.5, 2.0]),
+                ("new Float64Array(0)", vec![]),
+                ("undefined", vec![]),
+                ("'1,2'", vec![]),
+            ] {
+                let value = js(scope, source);
+                assert_eq!(<Vec<f64>>::from_js(scope, value), expected, "{source}");
+            }
+        });
+    }
+
     // IntoJsValue
 
     #[test]
@@ -286,6 +406,35 @@ mod tests {
                 assert!(item.is_uint32());
                 assert_eq!(item.uint32_value(scope), Some(expected));
             }
+        });
+    }
+
+    #[test]
+    fn f64_vec_into_js_is_an_array_of_numbers() {
+        with_scope(|scope| {
+            let js_value = vec![0.5, f64::NAN].into_js(scope);
+            let array = v8::Local::<v8::Array>::try_from(js_value).expect("an array");
+            assert_eq!(array.length(), 2);
+            let first = array.get_index(scope, 0).unwrap();
+            assert_eq!(first.number_value(scope), Some(0.5));
+            let second = array.get_index(scope, 1).unwrap();
+            assert!(second.is_number() && second.number_value(scope).unwrap().is_nan());
+        });
+    }
+
+    #[test]
+    fn result_into_js_returns_ok_and_throws_err() {
+        with_scope(|scope| {
+            let ok: Result<u32, String> = Ok(7);
+            assert_eq!(ok.into_js(scope).uint32_value(scope), Some(7));
+            assert!(!scope.has_caught());
+
+            let err: Result<u32, String> = Err("bad easing".to_owned());
+            assert!(err.into_js(scope).is_undefined());
+            assert!(scope.has_caught());
+            let exception = scope.exception().unwrap();
+            assert!(exception.is_native_error());
+            assert_eq!(exception.to_rust_string_lossy(scope), "Error: bad easing");
         });
     }
 

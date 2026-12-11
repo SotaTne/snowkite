@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Snowkite <snowkite@local>
+Date: Fri, 11 Dec 2026 09:24:11 +0000
+Subject: [PATCH] Expose Web Animations calls to native hosts
+
+---
+ src/native_api.rs      | 24 ++++++++++++++++++++++++
+ src/style/animation.rs | 36 +++++++++++++++++++++++++++++++-----
+ 2 files changed, 55 insertions(+), 5 deletions(-)
+
+diff --git a/src/native_api.rs b/src/native_api.rs
+index 9334abb..5e2c8c8 100644
+--- a/src/native_api.rs
++++ b/src/native_api.rs
+@@ -227,4 +227,28 @@ impl DomHandle {
+         let mut custom = CustomMediaEvaluator::none();
+         media_list.evaluate(doc.stylist.device(), QuirksMode::NoQuirks, &mut custom)
+     }
++
++    /// `waapiSetEffect`: create or replace animation `id`'s keyframe effect on `node_id`
++    /// (0: no target). Errs with the message Chrome's TypeError carries for an invalid easing.
++    pub fn waapi_set_effect_native(
++        &self,
++        id: u32,
++        node_id: u32,
++        keyframes_json: &str,
++        timing: &[f64],
++        easing: &str,
++    ) -> Result<(), String> {
++        self.waapi_set_effect_checked(id, node_id, keyframes_json, timing, easing)
++    }
++
++    /// `waapiComputedTiming`: `[phase, activeDuration, endTime, progress, currentIteration]`.
++    pub fn waapi_computed_timing_native(
++        &self,
++        timing: &[f64],
++        easing: &str,
++        local_time: Option<f64>,
++        rate: f64,
++    ) -> Result<Vec<f64>, String> {
++        self.waapi_computed_timing_checked(timing, easing, local_time, rate)
++    }
+ }
+diff --git a/src/style/animation.rs b/src/style/animation.rs
+index c331969..09277b1 100644
+--- a/src/style/animation.rs
++++ b/src/style/animation.rs
+@@ -31,7 +31,21 @@ impl DomHandle {
+         timing: &[f64],
+         easing: &str,
+     ) -> Result<(), JsError> {
+-        let timing = parse_timing(timing, easing).map_err(|e| JsError::new(&e))?;
++        self.waapi_set_effect_checked(id, node_id, keyframes_json, timing, easing)
++            .map_err(|e| JsError::new(&e))
++    }
++
++    /// [`Self::waapi_set_effect`] with the error as a message, shared with native hosts,
++    /// which cannot create a `JsError`.
++    pub(crate) fn waapi_set_effect_checked(
++        &self,
++        id: u32,
++        node_id: u32,
++        keyframes_json: &str,
++        timing: &[f64],
++        easing: &str,
++    ) -> Result<(), String> {
++        let timing = parse_timing(timing, easing)?;
+         let target = if node_id == 0 {
+             None
+         } else {
+@@ -40,11 +54,10 @@ impl DomHandle {
+         let doc = self
+             .doc
+             .try_borrow()
+-            .map_err(|_| JsError::new("document is busy"))?;
++            .map_err(|_| "document is busy".to_owned())?;
+         self.waapi
+             .borrow_mut()
+-            .set_effect(doc.as_ref(), id, target, keyframes_json, timing)
+-            .map_err(|e| JsError::new(&e))?;
++            .set_effect(doc.as_ref(), id, target, keyframes_json, timing)?;
+         drop(doc);
+         self.layout_dirty.set(true);
+         Ok(())
+@@ -83,7 +96,20 @@ impl DomHandle {
+         local_time: Option<f64>,
+         rate: f64,
+     ) -> Result<Vec<f64>, JsError> {
+-        let timing = parse_timing(timing, easing).map_err(|e| JsError::new(&e))?;
++        self.waapi_computed_timing_checked(timing, easing, local_time, rate)
++            .map_err(|e| JsError::new(&e))
++    }
++
++    /// [`Self::waapi_computed_timing`] with the error as a message, shared with native
++    /// hosts, which cannot create a `JsError`.
++    pub(crate) fn waapi_computed_timing_checked(
++        &self,
++        timing: &[f64],
++        easing: &str,
++        local_time: Option<f64>,
++        rate: f64,
++    ) -> Result<Vec<f64>, String> {
++        let timing = parse_timing(timing, easing)?;
+         let out = crate::style::waapi::computed_timing(&timing, local_time, rate);
+         let phase = match out.phase {
+             crate::style::waapi::Phase::Before => 0.0,

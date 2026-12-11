@@ -371,4 +371,45 @@ mod tests {
             "true|(min-width: 100px)|true|true|false|false|true|true|true|false|modern,legacy,modern"
         );
     }
+
+    #[test]
+    fn template_contents_and_web_animations_reach_the_native_dom() {
+        let state = InitialPageState::for_url("https://example.test/");
+        let dom = DomHandle::new(
+            r#"<body><template id="tp"></template><div id="box"></div></body>"#,
+            &state.page_url,
+        );
+        let mut runtime = JsRuntime::with_dom_shim(dom, &state, test_host()).unwrap();
+
+        assert_eq!(
+            runtime
+                .eval_to_string(
+                    r#"
+                    const tp = document.getElementById('tp');
+                    tp.innerHTML = '<i>x</i>';
+                    [tp.content.firstChild.nodeName, tp.outerHTML].join('|')
+                    "#,
+                )
+                .unwrap(),
+            r#"I|<template id="tp"><i>x</i></template>"#
+        );
+
+        assert_eq!(
+            runtime
+                .eval_to_string(
+                    r#"
+                    const box = document.getElementById('box');
+                    const animation = box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 100 });
+                    const timing = animation.effect.getComputedTiming();
+                    animation.cancel();
+                    let invalid;
+                    try { box.animate([], { easing: 'bogus' }); invalid = 'no error'; }
+                    catch (e) { invalid = e.constructor.name; }
+                    [timing.activeDuration, timing.endTime, invalid].join('|')
+                    "#,
+                )
+                .unwrap(),
+            "100|100|TypeError"
+        );
+    }
 }
