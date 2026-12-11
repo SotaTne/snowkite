@@ -162,6 +162,9 @@ declare_core! {
         "replaceChildNode" => cb_replace_child_node;
         "removeNode" => |dom: Rc<DomHandle>, node_id: u32| -> bool { dom.remove_node(node_id) };
         "dropNode" => |dom: Rc<DomHandle>, node_id: u32| -> bool { dom.drop_node(node_id) };
+        "setTemplateContents" => |dom: Rc<DomHandle>, template_id: u32, contents_id: u32| -> bool {
+            dom.set_template_contents(template_id, contents_id)
+        };
         "setAttribute" => |dom: Rc<DomHandle>, node_id: u32, name: String, value: String| -> bool {
             dom.set_attribute(node_id, &name, &value)
         };
@@ -199,6 +202,37 @@ declare_core! {
         };
 
         "percentEncodeAfterEncoding" => cb_percent_encode_after_encoding;
+
+        // Web Animations
+        "waapiSetEffect" => |
+            dom: Rc<DomHandle>,
+            id: u32,
+            node_id: u32,
+            keyframes_json: String,
+            timing: Vec<f64>,
+            easing: String,
+        | -> Result<(), String> {
+            dom.waapi_set_effect_native(id, node_id, &keyframes_json, &timing, &easing)
+        };
+        "waapiSetPlayback" => |
+            dom: Rc<DomHandle>,
+            id: u32,
+            start_epoch_ms: Option<f64>,
+            hold_ms: Option<f64>,
+            rate: f64,
+        | {
+            dom.waapi_set_playback(id, start_epoch_ms, hold_ms, rate)
+        };
+        "waapiComputedTiming" => |
+            dom: Rc<DomHandle>,
+            timing: Vec<f64>,
+            easing: String,
+            local_time: Option<f64>,
+            rate: f64,
+        | -> Result<Vec<f64>, String> {
+            dom.waapi_computed_timing_native(&timing, &easing, local_time, rate)
+        };
+        "waapiRemove" => |dom: Rc<DomHandle>, id: u32| { dom.waapi_remove(id) };
 
         // Resource, timer, & fetch hooks
         "pumpResourceMessages" => cb_pump_resource_messages;
