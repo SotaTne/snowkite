@@ -51,14 +51,23 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GateState {
     Idle,
-    Isolates { key: SnapshotKey, active: usize },
+    Isolates {
+        key: SnapshotKey,
+        active: usize,
+    },
+    /// Only test snapshots are created at run time.
+    #[cfg(test)]
     CreatingSnapshot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ThreadHeld {
     None,
-    Isolates { key: SnapshotKey, count: usize },
+    Isolates {
+        key: SnapshotKey,
+        count: usize,
+    },
+    #[cfg(test)]
     CreatingSnapshot,
 }
 
@@ -104,6 +113,7 @@ impl SnapshotGate {
                     "cannot create a JsRuntime with snapshot {key:?} on a thread that already holds a live JsRuntime with {held_key:?} (drop the existing JsRuntime first to avoid V8 ReadOnlyHeap conflict / deadlock)"
                 );
             }
+            #[cfg(test)]
             ThreadHeld::CreatingSnapshot => {
                 panic!(
                     "cannot create a JsRuntime ({key:?}) on a thread that is currently running create_js_snapshot"
@@ -114,6 +124,7 @@ impl SnapshotGate {
         let mut state = self.wait_until(|s| match s {
             GateState::Idle => true,
             GateState::Isolates { key: active, .. } => active == key,
+            #[cfg(test)]
             GateState::CreatingSnapshot => false,
         });
         *state = match *state {
@@ -122,6 +133,7 @@ impl SnapshotGate {
                 key,
                 active: active + 1,
             },
+            #[cfg(test)]
             GateState::CreatingSnapshot => unreachable!(),
         };
         drop(state);
@@ -130,6 +142,7 @@ impl SnapshotGate {
             let count = match cell.get() {
                 ThreadHeld::Isolates { count, .. } => count + 1,
                 ThreadHeld::None => 1,
+                #[cfg(test)]
                 ThreadHeld::CreatingSnapshot => unreachable!(),
             };
             cell.set(ThreadHeld::Isolates { key, count });
@@ -142,6 +155,7 @@ impl SnapshotGate {
         }
     }
 
+    #[cfg(test)]
     fn acquire_creator(&self) -> CreatorGuard<'_> {
         THREAD_HELD.with(|cell| match cell.get() {
             ThreadHeld::None => {}
@@ -214,11 +228,13 @@ pub(crate) fn acquire_isolate(key: SnapshotKey) -> IsolateGuard<'static> {
 }
 
 /// RAII token held while `v8::Isolate::snapshot_creator` is running.
+#[cfg(test)]
 pub(crate) struct CreatorGuard<'a> {
     gate: &'a SnapshotGate,
     _not_send: PhantomData<*const ()>,
 }
 
+#[cfg(test)]
 impl Drop for CreatorGuard<'_> {
     fn drop(&mut self) {
         THREAD_HELD.with(|cell| cell.set(ThreadHeld::None));
@@ -229,6 +245,7 @@ impl Drop for CreatorGuard<'_> {
 }
 
 /// Acquire exclusive permission to run `v8::Isolate::snapshot_creator`.
+#[cfg(test)]
 pub(crate) fn acquire_creator() -> CreatorGuard<'static> {
     SNAPSHOT_GATE.acquire_creator()
 }
