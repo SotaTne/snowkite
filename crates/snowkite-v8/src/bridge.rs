@@ -111,7 +111,7 @@ macro_rules! declare_core {
 declare_core! {
     /// Functions usable before a DOM exists, while `decodeHtml` runs.
     /// The DOM slot is not set yet, so no entry here may take `Rc<DomHandle>`.
-    pub(crate) fn bind_decoder_core {
+    fn bind_decoder_core {
         "textEncodingName" => cb_text_encoding_name;
         "decodeText" => cb_decode_text;
     }
@@ -119,7 +119,7 @@ declare_core! {
 
 declare_core! {
     /// Functions added to the same `core` when `initializePage` builds the page.
-    pub(crate) fn bind_page_core {
+    fn bind_page_core {
         // Tree metadata & reads
         "documentNodeId" => |dom: Rc<DomHandle>| -> u32 { dom.document_node_id() };
         "baseEpoch" => |dom: Rc<DomHandle>| -> f64 { dom.base_epoch() };
@@ -207,6 +207,30 @@ declare_core! {
         "enqueueFetch" => cb_enqueue_fetch;
         "consoleCall" => cb_console_call;
     }
+}
+
+/// Create the private `core` with the decoder functions.
+///
+/// The functions live on the prototype of `core`, as a wasm-bindgen class's
+/// methods do. The DOM shim relies on this: `installDetachedWrapperHooks`
+/// reads each method from the prototype and shadows it with an own property.
+/// With the functions as own properties, the prototype is `Object.prototype`
+/// and the hooks are skipped without an error.
+pub(crate) fn create_core<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+    let methods = v8::Object::new(scope);
+    bind_decoder_core(scope, methods);
+    let core = v8::Object::new(scope);
+    core.set_prototype(scope, methods.into());
+    core
+}
+
+/// Add the page functions to a `core` from [`create_core`].
+pub(crate) fn add_page_core<'s>(scope: &mut v8::PinScope<'s, '_>, core: v8::Local<'s, v8::Object>) {
+    let methods = core
+        .get_prototype(scope)
+        .and_then(|prototype| v8::Local::<v8::Object>::try_from(prototype).ok())
+        .expect("core must come from create_core");
+    bind_page_core(scope, methods);
 }
 
 fn bind_fn<'s>(
@@ -971,16 +995,15 @@ fn cb_apply_ops(
 
 #[cfg(test)]
 mod tests {
-    use super::{bind_decoder_core, bind_page_core, TextDecoderState};
+    use super::{add_page_core, create_core, TextDecoderState};
     use crate::host_callbacks::test_host;
     use crate::{DomHandle, InitialPageState, JsRuntime};
 
     /// Call `function_source` with a fresh private core, as `initializePage` receives it.
     fn call_with_core(rt: &mut JsRuntime, function_source: &str) -> String {
         rt.with_scope(|scope| {
-            let core = v8::Object::new(scope);
-            bind_decoder_core(scope, core);
-            bind_page_core(scope, core);
+            let core = create_core(scope);
+            add_page_core(scope, core);
             let source = v8::String::new(scope, function_source).unwrap();
             let function = v8::Script::compile(scope, source, None)
                 .and_then(|script| script.run(scope))
@@ -993,6 +1016,27 @@ mod tests {
             Ok(result.to_rust_string_lossy(scope))
         })
         .unwrap()
+    }
+
+    #[test]
+    fn core_functions_live_on_its_prototype_so_the_dom_shim_can_shadow_them() {
+        let dom = DomHandle::new("<p></p>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom, test_host());
+
+        // The same steps as `installDetachedWrapperHooks` in the DOM shim.
+        let result = call_with_core(
+            &mut rt,
+            r#"(core) => {
+                const proto = Object.getPrototypeOf(core);
+                const names = ["textEncodingName", "appendChildNode", "insertBeforeNode", "replaceChildNode", "removeNode"];
+                const onPrototype = names.every((name) => typeof proto[name] === "function");
+                const ownNames = Object.getOwnPropertyNames(core).length;
+                const wrapper = function (...args) { return proto.removeNode.apply(this, args); };
+                const shadowed = Reflect.set(core, "removeNode", wrapper) && core.removeNode === wrapper;
+                return [onPrototype, ownNames, shadowed].join(",");
+            }"#,
+        );
+        assert_eq!(result, "true,0,true");
     }
 
     #[test]
