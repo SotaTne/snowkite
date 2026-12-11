@@ -30,7 +30,10 @@ impl FromCoreCall for Rc<DomHandle> {
     }
 }
 
-/// `ToUint32`; a missing or unconvertible argument becomes `0`.
+/// `ToUint32`. A missing argument is `undefined`, which becomes `0`.
+///
+/// If the conversion throws, as it does for a Symbol, the exception reaches
+/// the JavaScript caller and the function still runs with `0`.
 impl FromCoreCall for u32 {
     fn from_core_call(
         scope: &mut v8::PinScope<'_, '_>,
@@ -43,7 +46,10 @@ impl FromCoreCall for u32 {
     }
 }
 
-/// `ToString`; a missing or unconvertible argument becomes `""`.
+/// `ToString`. A missing argument is `undefined`, which becomes `"undefined"`.
+///
+/// If the conversion throws, as it does for a Symbol, the exception reaches
+/// the JavaScript caller and the function still runs with `""`.
 impl FromCoreCall for String {
     fn from_core_call(
         scope: &mut v8::PinScope<'_, '_>,
