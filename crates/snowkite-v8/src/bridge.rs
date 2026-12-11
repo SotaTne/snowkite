@@ -13,6 +13,16 @@ struct TextDecoderState {
     owners: HashMap<u32, v8::Weak<v8::Object>>,
 }
 
+/// Return this isolate's decoder state, creating it on first use.
+fn text_decoder_state(isolate: &mut v8::Isolate) -> &mut TextDecoderState {
+    if isolate.get_slot::<TextDecoderState>().is_none() {
+        isolate.set_slot(TextDecoderState::default());
+    }
+    isolate
+        .get_slot_mut::<TextDecoderState>()
+        .expect("decoder state was just inserted")
+}
+
 /// Build a V8 object exposing native `kitesurf_core::DomHandle` methods backed
 /// by the isolate's type-safe `Rc<DomHandle>` slot.
 ///
@@ -30,9 +40,6 @@ pub(crate) fn create_core_object<'s>(
 pub(crate) fn create_text_decoder_core<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    if scope.get_slot::<TextDecoderState>().is_none() {
-        scope.set_slot(TextDecoderState::default());
-    }
     let core_obj = v8::Object::new(scope);
     bind_fn(scope, core_obj, "textEncodingName", cb_text_encoding_name);
     bind_fn(scope, core_obj, "decodeText", cb_decode_text);
@@ -998,7 +1005,7 @@ fn cb_decode_text(
         return;
     };
 
-    let state = scope.get_slot_mut::<TextDecoderState>().unwrap();
+    let state = text_decoder_state(scope);
     let active = state.streams.remove(&id);
     let lifetime = state.owners.remove(&id);
     let mut decoder = match active {
@@ -1029,7 +1036,7 @@ fn cb_decode_text(
                 }),
             )
         });
-        let state = scope.get_slot_mut::<TextDecoderState>().unwrap();
+        let state = text_decoder_state(scope);
         state.streams.insert(id, decoder);
         state.owners.insert(id, lifetime);
     }
