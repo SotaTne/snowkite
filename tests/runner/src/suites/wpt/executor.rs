@@ -96,15 +96,16 @@ async fn run_single_test(
         return classify_page_result(&sync_result);
     }
 
-    let options = EventLoopOptions {
-        timeout: Some(per_test_timeout),
-        ..Default::default()
-    };
+    // Let the outer timeout classify an expired completion wait consistently.
     match timeout(
         per_test_timeout,
-        run_until(&mut browser, &clock, &mut page, options, |p| {
-            Ok(p.eval_to_string(HARNESS_DONE_CHECK_JS)? == "1")
-        }),
+        run_until(
+            &mut browser,
+            &clock,
+            &mut page,
+            EventLoopOptions::default(),
+            |p| Ok(p.eval_to_string(HARNESS_DONE_CHECK_JS)? == "1"),
+        ),
     )
     .await
     {
