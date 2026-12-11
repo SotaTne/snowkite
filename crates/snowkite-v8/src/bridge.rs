@@ -25,7 +25,7 @@ fn text_decoder_state(isolate: &mut v8::Isolate) -> &mut TextDecoderState {
 
 mod conv;
 
-use conv::{FromCoreCall, IntoCoreReturn};
+use conv::{CoreArgs, FromCoreCall, IntoCoreReturn};
 
 /// Declare the functions of the private `core` object that JavaScript calls.
 ///
@@ -47,15 +47,16 @@ use conv::{FromCoreCall, IntoCoreReturn};
 ///
 /// Each parameter of a typed function is read by its [`FromCoreCall`]
 /// implementation in `conv.rs`: `Rc<DomHandle>` comes from the isolate,
-/// while `u32` and `String` take the next JavaScript argument in order. The
+/// while `u32` and `String` take the next JavaScript argument from
+/// [`CoreArgs`], so JavaScript arguments are numbered left to right. The
 /// result is returned through [`IntoCoreReturn`]. The `parentId` entry above
 /// expands to the same code as a hand-written callback:
 ///
 /// ```ignore
 /// fn callback(scope: &mut v8::PinScope<'_, '_>, args: v8::FunctionCallbackArguments<'_>, mut rv: v8::ReturnValue<'_>) {
-///     let mut next_arg = 0;
-///     let dom: Rc<DomHandle> = FromCoreCall::from_core_call(scope, &args, &mut next_arg); // dom_from_scope
-///     let node_id: u32 = FromCoreCall::from_core_call(scope, &args, &mut next_arg); // arg_u32(.., 0)
+///     let mut core_args = CoreArgs::new(&args);
+///     let dom: Rc<DomHandle> = FromCoreCall::from_core_call(scope, &mut core_args); // dom_from_scope
+///     let node_id: u32 = FromCoreCall::from_core_call(scope, &mut core_args); // arg_u32(.., 0)
 ///     let result: i32 = { dom.parent_id(node_id) };
 ///     IntoCoreReturn::set_return(result, scope, &mut rv); // rv.set_int32(..)
 /// }
@@ -87,8 +88,8 @@ macro_rules! declare_core {
                 args: v8::FunctionCallbackArguments<'_>,
                 mut rv: v8::ReturnValue<'_>,
             ) {
-                let mut next_arg = 0;
-                $(let $arg: $ty = FromCoreCall::from_core_call(scope, &args, &mut next_arg);)*
+                let mut core_args = CoreArgs::new(&args);
+                $(let $arg: $ty = FromCoreCall::from_core_call(scope, &mut core_args);)*
                 let result $(: $ret)? = $body;
                 IntoCoreReturn::set_return(result, scope, &mut rv);
             }
@@ -346,7 +347,12 @@ fn arg_string(
     args: &v8::FunctionCallbackArguments<'_>,
     idx: i32,
 ) -> String {
-    args.get(idx)
+    string_from_value(scope, args.get(idx))
+}
+
+/// `ToString`, or `""` if the conversion throws.
+fn string_from_value(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> String {
+    value
         .to_string(scope)
         .map(|s| s.to_rust_string_lossy(scope))
         .unwrap_or_default()
@@ -357,7 +363,12 @@ fn arg_u32(
     args: &v8::FunctionCallbackArguments<'_>,
     idx: i32,
 ) -> u32 {
-    args.get(idx).uint32_value(scope).unwrap_or(0)
+    u32_from_value(scope, args.get(idx))
+}
+
+/// `ToUint32`, or `0` if the conversion throws.
+fn u32_from_value(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> u32 {
+    value.uint32_value(scope).unwrap_or(0)
 }
 
 fn arg_u32_vec(

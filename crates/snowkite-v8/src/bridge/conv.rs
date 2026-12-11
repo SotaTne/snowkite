@@ -5,27 +5,39 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
-use super::{arg_string, arg_u32, dom_from_scope, set_string, set_u32_array};
+use super::{dom_from_scope, set_string, set_u32_array, string_from_value, u32_from_value};
+
+/// The JavaScript arguments of one call, read left to right.
+pub(super) struct CoreArgs<'a, 's> {
+    args: &'a v8::FunctionCallbackArguments<'s>,
+    next: i32,
+}
+
+impl<'a, 's> CoreArgs<'a, 's> {
+    pub(super) fn new(args: &'a v8::FunctionCallbackArguments<'s>) -> Self {
+        Self { args, next: 0 }
+    }
+
+    /// Return the next argument and move past it. Past the last argument this
+    /// is `undefined`, as V8 returns for an out-of-range index.
+    pub(super) fn next_value(&mut self) -> v8::Local<'s, v8::Value> {
+        let value = self.args.get(self.next);
+        self.next += 1;
+        value
+    }
+}
 
 /// A parameter of a typed core function.
 ///
-/// Context values such as the page DOM come from the isolate and consume no
-/// JavaScript argument. Other values read the next JavaScript argument.
+/// Context values such as the page DOM come from the isolate and read no
+/// argument. Other values convert [`CoreArgs::next_value`].
 pub(super) trait FromCoreCall: Sized {
-    fn from_core_call(
-        scope: &mut v8::PinScope<'_, '_>,
-        args: &v8::FunctionCallbackArguments<'_>,
-        next_arg: &mut i32,
-    ) -> Self;
+    fn from_core_call(scope: &mut v8::PinScope<'_, '_>, args: &mut CoreArgs<'_, '_>) -> Self;
 }
 
 /// The page DOM, read from the isolate slot set when the runtime is bound.
 impl FromCoreCall for Rc<DomHandle> {
-    fn from_core_call(
-        scope: &mut v8::PinScope<'_, '_>,
-        _args: &v8::FunctionCallbackArguments<'_>,
-        _next_arg: &mut i32,
-    ) -> Self {
+    fn from_core_call(scope: &mut v8::PinScope<'_, '_>, _args: &mut CoreArgs<'_, '_>) -> Self {
         dom_from_scope(scope)
     }
 }
@@ -35,14 +47,8 @@ impl FromCoreCall for Rc<DomHandle> {
 /// If the conversion throws, as it does for a Symbol, the exception reaches
 /// the JavaScript caller and the function still runs with `0`.
 impl FromCoreCall for u32 {
-    fn from_core_call(
-        scope: &mut v8::PinScope<'_, '_>,
-        args: &v8::FunctionCallbackArguments<'_>,
-        next_arg: &mut i32,
-    ) -> Self {
-        let value = arg_u32(scope, args, *next_arg);
-        *next_arg += 1;
-        value
+    fn from_core_call(scope: &mut v8::PinScope<'_, '_>, args: &mut CoreArgs<'_, '_>) -> Self {
+        u32_from_value(scope, args.next_value())
     }
 }
 
@@ -51,14 +57,8 @@ impl FromCoreCall for u32 {
 /// If the conversion throws, as it does for a Symbol, the exception reaches
 /// the JavaScript caller and the function still runs with `""`.
 impl FromCoreCall for String {
-    fn from_core_call(
-        scope: &mut v8::PinScope<'_, '_>,
-        args: &v8::FunctionCallbackArguments<'_>,
-        next_arg: &mut i32,
-    ) -> Self {
-        let value = arg_string(scope, args, *next_arg);
-        *next_arg += 1;
-        value
+    fn from_core_call(scope: &mut v8::PinScope<'_, '_>, args: &mut CoreArgs<'_, '_>) -> Self {
+        string_from_value(scope, args.next_value())
     }
 }
 
