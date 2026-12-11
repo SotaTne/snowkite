@@ -85,49 +85,54 @@ pub fn create_js_snapshot(bootstrap_js: &str) -> Result<Vec<u8>, EvalError> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::*;
     use crate::host_callbacks::test_host;
+    use crate::snapshot_gate::SnapshotKey;
+    use crate::v8_context::V8Context;
     use crate::{DomHandle, InitialPageState, JsRuntime};
 
+    fn boot_snapshot(blob: Vec<u8>) -> V8Context {
+        let key = SnapshotKey::from_bytes(&blob, DOM_SHIM_SNAPSHOT);
+        let params =
+            v8::CreateParams::default().snapshot_blob(v8::StartupData::from(Cow::Owned(blob)));
+        V8Context::new(params, key)
+    }
+
+    fn eval_to_string(context: &mut V8Context, source: &str) -> String {
+        context
+            .with_scope(|scope| {
+                let source = v8::String::new(scope, source).unwrap();
+                let result = v8::Script::compile(scope, source, None)
+                    .and_then(|script| script.run(scope))
+                    .ok_or_else(|| extract_exception(scope))?;
+                Ok(result.to_rust_string_lossy(scope))
+            })
+            .unwrap()
+    }
+
     #[test]
-    fn startup_snapshot_boots_pure_js_and_binds_dom_bridge() {
+    fn startup_snapshot_boots_pure_js_into_separate_isolates() {
         let snapshot = create_js_snapshot(
             r#"
-            globalThis.buildMiniDoc = function buildMiniDoc(core) {
-                return {
-                    summary() {
-                        return core.title() + "@" + core.baseUrl();
-                    },
-                };
+            globalThis.count = 0;
+            globalThis.bump = function bump() {
+                return ++globalThis.count;
             };
             "#,
         )
         .expect("snapshot creation should succeed");
         assert!(!snapshot.is_empty());
 
+        // Use one isolate at a time on this thread, as callers do.
         {
-            let dom_a = DomHandle::new(
-                "<html><head><title>SnapA</title></head><body></body></html>",
-                "https://snap-a.example/",
-            );
-            let mut rt_a = JsRuntime::from_snapshot(dom_a, snapshot.clone(), test_host());
-            assert_eq!(
-                rt_a.eval_to_string("globalThis.buildMiniDoc(__ksCore).summary()")
-                    .unwrap(),
-                "SnapA@https://snap-a.example/"
-            );
+            let mut context = boot_snapshot(snapshot.clone());
+            assert_eq!(eval_to_string(&mut context, "bump(); bump()"), "2");
         }
         {
-            let dom_b = DomHandle::new(
-                "<html><head><title>SnapB</title></head><body></body></html>",
-                "https://snap-b.example/",
-            );
-            let mut rt_b = JsRuntime::from_snapshot(dom_b, snapshot, test_host());
-            assert_eq!(
-                rt_b.eval_to_string("globalThis.buildMiniDoc(__ksCore).summary()")
-                    .unwrap(),
-                "SnapB@https://snap-b.example/"
-            );
+            let mut context = boot_snapshot(snapshot);
+            assert_eq!(eval_to_string(&mut context, "bump()"), "1");
         }
     }
 
@@ -176,10 +181,9 @@ mod tests {
         for i in 0..2 {
             handles.push(std::thread::spawn(move || {
                 let blob = create_js_snapshot(&format!("globalThis.snapVal = {i};")).unwrap();
-                let dom = DomHandle::new("<p>custom</p>", "https://custom.test/");
-                let mut rt = JsRuntime::from_snapshot(dom, blob, test_host());
+                let mut context = boot_snapshot(blob);
                 assert_eq!(
-                    rt.eval_to_string("globalThis.snapVal").unwrap(),
+                    eval_to_string(&mut context, "globalThis.snapVal"),
                     i.to_string()
                 );
             }));

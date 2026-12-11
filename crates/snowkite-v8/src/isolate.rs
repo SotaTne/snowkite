@@ -1,19 +1,15 @@
 //! RAII V8 isolate/context ownership, scoped execution, and `dom-shim` bootstrap.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
-use crate::bridge;
 use crate::dom_shim::hooks::{take_init_hooks, PageHookHandles, PageHooks};
 use crate::dom_shim::initialize::{decode_html, initialize_page};
 use crate::dom_shim::InitialPageState;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::host_callbacks::HostCallbacksHandle;
-use crate::snapshot::DOM_SHIM_SNAPSHOT;
-use crate::snapshot_gate::SnapshotKey;
 use crate::v8_context::V8Context;
 use crate::value::{JsCallArg, JsValue};
 
@@ -29,27 +25,17 @@ pub struct JsRuntime {
 }
 
 impl JsRuntime {
-    /// Create a fresh stateless V8 isolate and bind `dom` onto `globalThis.__ksCore`.
-    pub fn new(dom: DomHandle, host: HostCallbacksHandle) -> Self {
-        let mut rt = Self::create_raw(dom, v8::CreateParams::default(), SnapshotKey::Default, host);
-        rt.install_global_core_bridge();
-        rt
-    }
-
-    /// Create a fresh stateless V8 isolate from a pure-JS Startup Snapshot
-    /// (created by [`crate::create_js_snapshot`]) and bind `dom` onto
-    /// `globalThis.__ksCore`.
-    pub fn from_snapshot(
-        dom: DomHandle,
-        snapshot: impl Into<Cow<'static, [u8]>>,
-        host: HostCallbacksHandle,
-    ) -> Self {
-        let snapshot = snapshot.into();
-        let key = SnapshotKey::from_bytes(&snapshot, DOM_SHIM_SNAPSHOT);
-        let params = v8::CreateParams::default().snapshot_blob(v8::StartupData::from(snapshot));
-        let mut rt = Self::create_raw(dom, params, key, host);
-        rt.install_global_core_bridge();
-        rt
+    /// Create a plain V8 isolate without the DOM shim for crate tests.
+    #[cfg(test)]
+    pub(crate) fn new(dom: DomHandle, host: HostCallbacksHandle) -> Self {
+        Self::bind(
+            V8Context::new(
+                v8::CreateParams::default(),
+                crate::snapshot_gate::SnapshotKey::Default,
+            ),
+            dom,
+            host,
+        )
     }
 
     /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
@@ -95,15 +81,6 @@ impl JsRuntime {
         Ok((runtime, document.html))
     }
 
-    fn create_raw(
-        dom: DomHandle,
-        params: v8::CreateParams,
-        key: SnapshotKey,
-        host: HostCallbacksHandle,
-    ) -> Self {
-        Self::bind(V8Context::new(params, key), dom, host)
-    }
-
     fn bind(mut v8: V8Context, dom: DomHandle, host: HostCallbacksHandle) -> Self {
         let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
@@ -122,11 +99,6 @@ impl JsRuntime {
             unhandled_rejections,
             next_object_id: 1,
         }
-    }
-
-    fn install_global_core_bridge(&mut self) {
-        self.v8
-            .with_context(|scope| bridge::install_core_bridge(scope));
     }
 
     /// Enter this runtime's V8 context inside a `TryCatch` scope, execute `f`,
@@ -349,51 +321,45 @@ mod tests {
         assert_eq!(rt.eval_to_string("1 + 2").unwrap(), "3");
     }
 
+    fn dom_shim_runtime(url: &str) -> JsRuntime {
+        let state = InitialPageState::for_url(url);
+        let dom = DomHandle::new("<p></p>", &state.page_url);
+        JsRuntime::with_dom_shim(dom, &state, test_host()).unwrap()
+    }
+
     #[test]
     fn isolates_are_stateless_and_isolated() {
         // Sequential sessions on the same thread: drop rt_a before creating rt_b.
         {
-            let mut rt_a = JsRuntime::new(
-                DomHandle::new("<p>A</p>", "https://a.example/"),
-                test_host(),
-            );
+            let mut rt_a = dom_shim_runtime("https://a.example/");
             rt_a.eval_to_string("globalThis.shared = 42").unwrap();
             assert_eq!(rt_a.eval_to_string("globalThis.shared").unwrap(), "42");
             assert_eq!(
-                rt_a.eval_to_string("__ksCore.baseUrl()").unwrap(),
+                rt_a.eval_to_string("document.URL").unwrap(),
                 "https://a.example/"
             );
         }
         {
-            let mut rt_b = JsRuntime::new(
-                DomHandle::new("<p>B</p>", "https://b.example/"),
-                test_host(),
-            );
+            let mut rt_b = dom_shim_runtime("https://b.example/");
             assert_eq!(
                 rt_b.eval_to_string("typeof globalThis.shared").unwrap(),
                 "undefined"
             );
             assert_eq!(
-                rt_b.eval_to_string("__ksCore.baseUrl()").unwrap(),
+                rt_b.eval_to_string("document.URL").unwrap(),
                 "https://b.example/"
             );
         }
 
         // Concurrent sessions on separate threads.
         let t1 = std::thread::spawn(|| {
-            let mut rt = JsRuntime::new(
-                DomHandle::new("<p>T1</p>", "https://t1.example/"),
-                test_host(),
-            );
-            rt.eval_to_string("globalThis.tag = 't1'; __ksCore.baseUrl() + '|' + globalThis.tag")
+            let mut rt = dom_shim_runtime("https://t1.example/");
+            rt.eval_to_string("globalThis.tag = 't1'; document.URL + '|' + globalThis.tag")
                 .unwrap()
         });
         let t2 = std::thread::spawn(|| {
-            let mut rt = JsRuntime::new(
-                DomHandle::new("<p>T2</p>", "https://t2.example/"),
-                test_host(),
-            );
-            rt.eval_to_string("typeof globalThis.tag + '|' + __ksCore.baseUrl()")
+            let mut rt = dom_shim_runtime("https://t2.example/");
+            rt.eval_to_string("typeof globalThis.tag + '|' + document.URL")
                 .unwrap()
         });
         assert_eq!(t1.join().unwrap(), "https://t1.example/|t1");
