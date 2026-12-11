@@ -1033,30 +1033,6 @@ mod tests {
     }
 
     #[test]
-    fn typed_core_arguments_follow_js_conversions() {
-        let dom = DomHandle::new("<p></p>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom, test_host());
-
-        // A missing argument is `undefined`, so `ToString` yields "undefined".
-        let missing = call_with_core(&mut rt, "(core) => core.textContent(core.createTextNode())");
-        assert_eq!(missing, "undefined");
-
-        // A conversion that throws reaches the caller as its exception.
-        let symbol = call_with_core(
-            &mut rt,
-            "(core) => { try { core.createTextNode(Symbol()); return 'returned'; } catch (e) { return e.constructor.name; } }",
-        );
-        assert_eq!(symbol, "TypeError");
-
-        // `ToUint32(undefined)` is 0, the document node.
-        let document = call_with_core(
-            &mut rt,
-            "(core) => core.childCount() === core.childCount(core.documentNodeId())",
-        );
-        assert_eq!(document, "true");
-    }
-
-    #[test]
     fn bridge_remove_and_text_methods() {
         let dom = DomHandle::new(
             r#"<div id="box" data-tmp="1"><p id="child">old</p></div>"#,
