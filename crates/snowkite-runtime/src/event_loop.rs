@@ -104,7 +104,7 @@ impl LoopCounters {
         id: u32,
         message: &str,
     ) -> RuntimeResult<()> {
-        page.hooks().reject_fetch(id, message)?;
+        page.reject_fetch(id, message)?;
         page.sync_state(state)?;
         self.fetches_settled += 1;
         Ok(())
@@ -117,14 +117,7 @@ impl LoopCounters {
         id: u32,
         response: FetchResponse,
     ) -> RuntimeResult<()> {
-        page.hooks().resolve_fetch(
-            id,
-            response.status,
-            &response.status_text,
-            &response.url,
-            &response.headers,
-            response.body,
-        )?;
+        page.resolve_fetch(id, response)?;
         page.sync_state(state)?;
         self.fetches_settled += 1;
         Ok(())
