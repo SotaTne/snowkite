@@ -7,6 +7,8 @@ mod setup;
 mod transport;
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::cli::WptArgs;
@@ -17,6 +19,10 @@ use crate::selection::{self, ShardSpec};
 
 use self::harness::FileOutcome;
 use self::server::WptServer;
+
+/// Exit status for a run that could not measure the browser, such as one whose
+/// `wpt serve` died. Test failures exit with 1.
+const INFRA_FAILURE: u8 = 2;
 
 pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
     let wpt_dir = cfg.cache_dir("wpt", Some("SNOWKITE_WPT_DIR"));
@@ -58,7 +64,7 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
         .min(selected.len())
         .max(1);
     let work_dir = cfg.results_dir("wpt");
-    let server = WptServer::start(&wpt_dir, &work_dir).await?;
+    let mut server = WptServer::start(&wpt_dir, &work_dir).await?;
     let shard_note = args
         .common
         .shard
@@ -79,14 +85,45 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
     let started = Instant::now();
     let base_url = server.base_url().to_string();
     let selected_owned = selected;
+    let server_down = Arc::new(AtomicBool::new(false));
 
     // Run V8 isolates on dedicated OS worker threads (`JsRuntime` is `!Send` and
     // `SnapshotGate` allows true multi-thread parallelism for `SnapshotKey::DomShim`).
-    let outcomes = tokio::task::spawn_blocking(move || {
-        executor::execute_parallel(&selected_owned, &base_url, jobs, per_test_timeout)
-    })
-    .await
-    .map_err(|e| format!("WPT worker pool panicked: {e}"))??;
+    let worker_server_down = Arc::clone(&server_down);
+    let mut workers = tokio::task::spawn_blocking(move || {
+        executor::execute_parallel(
+            &selected_owned,
+            &base_url,
+            jobs,
+            per_test_timeout,
+            &worker_server_down,
+        )
+    });
+
+    // Watch the server while the tests run. Once it is gone every later test would
+    // fail on a refused connection, so stop the workers and report the run as an
+    // infrastructure failure rather than as test results.
+    let server_exit = tokio::select! {
+        joined = &mut workers => {
+            let outcomes = joined.map_err(|e| format!("WPT worker pool panicked: {e}"))??;
+            Ok(outcomes)
+        }
+        reason = server.exited() => Err(reason),
+    };
+    let outcomes = match server_exit {
+        Ok(outcomes) => outcomes,
+        Err(reason) => {
+            server_down.store(true, Ordering::Relaxed);
+            let _ = workers.await;
+            let elapsed = started.elapsed().as_secs_f64();
+            eprintln!(
+                "[wpt] infrastructure failure{shard_note}: {}",
+                server.failure_message(&format!("{reason} after {elapsed:.2}s of testing"))
+            );
+            server.stop().await;
+            return Ok(ExitCode::from(INFRA_FAILURE));
+        }
+    };
 
     let duration_ms = started.elapsed().as_millis() as u64;
     server.stop().await;

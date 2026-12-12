@@ -2,7 +2,7 @@
 //!
 //! `wpt serve` runs each scheme (http, https, ws, ...) in its own subprocess and shuts
 //! all of them down as soon as any one exits, so a single failed subserver takes
-//! `localhost:8000` with it. This module guards against that in two ways:
+//! `localhost:8000` with it. This module guards against that in three ways:
 //!
 //! - Every port is fixed in the config. `wpt serve` resolves an `"auto"` port by binding
 //!   port 0 and closing the socket, then binds the port again when the subserver starts.
@@ -10,6 +10,8 @@
 //!   also draw from, so a subserver could lose its port to a test request.
 //! - The server counts as ready only once every subserver accepts connections, not just
 //!   the HTTP one, so tests do not start while other subservers are still binding.
+//! - [`WptServer::exited`] lets the caller notice the server dying mid-run and report an
+//!   infrastructure failure instead of a wall of failed tests.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -259,6 +261,18 @@ impl WptServer {
         self.child.is_none()
     }
 
+    /// Resolve once the launched server exits, with a description of how it ended.
+    /// Never resolves for an external server, whose lifetime this runner does not own.
+    pub async fn exited(&mut self) -> String {
+        match self.child.as_mut() {
+            Some(child) => match child.wait().await {
+                Ok(status) => format!("`python3 wpt serve` exited ({status})"),
+                Err(e) => format!("failed to wait for `python3 wpt serve`: {e}"),
+            },
+            None => std::future::pending().await,
+        }
+    }
+
     /// `reason`, followed by the end of `wpt-serve.log` when there is one.
     pub fn failure_message(&self, reason: &str) -> String {
         let Some(log_path) = &self.log_path else {
@@ -345,6 +359,34 @@ mod tests {
         assert_eq!(log_tail("a\nb\nc\n", 2), "b\nc");
         assert_eq!(log_tail("a\nb", 5), "a\nb");
         assert_eq!(log_tail("", 3), "");
+    }
+
+    #[tokio::test]
+    async fn exited_reports_a_launched_server_that_stops() {
+        let child = tokio::process::Command::new("true").spawn().unwrap();
+        let mut server = WptServer {
+            base_url: format!("http://{HOST}:{}", http_port()),
+            child: Some(child),
+            process_group: None,
+            log_path: None,
+        };
+        let reason = timeout(Duration::from_secs(5), server.exited())
+            .await
+            .expect("a stopped server must be reported");
+        assert!(reason.contains("exited"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn exited_never_resolves_for_an_external_server() {
+        let mut server = WptServer {
+            base_url: "http://example.test".to_string(),
+            child: None,
+            process_group: None,
+            log_path: None,
+        };
+        assert!(timeout(Duration::from_millis(50), server.exited())
+            .await
+            .is_err());
     }
 
     #[cfg(unix)]

@@ -1,5 +1,6 @@
 //! In-process WPT worker execution built on `infra::pool::run_parallel`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,18 +49,27 @@ impl WptWorker {
 
 /// Execute `selected` WPT test paths in parallel across `jobs` OS worker threads,
 /// returning `(test_path, outcome)` pairs in the original `selected` order.
+///
+/// Once `server_down` is set, the remaining tests are skipped: they could only fail
+/// on a refused connection, and the caller discards the run.
 pub fn execute_parallel(
     selected: &[String],
     base_url: &str,
     jobs: usize,
     per_test_timeout: Duration,
+    server_down: &AtomicBool,
 ) -> Result<Vec<(String, FileOutcome)>, String> {
     let resource_cache = new_resource_cache();
     let outcomes = pool::run_parallel(
         selected,
         jobs,
         || WptWorker::new(Arc::clone(&resource_cache)),
-        |worker, path| worker.run_test(base_url, path, per_test_timeout),
+        |worker, path| {
+            if server_down.load(Ordering::Relaxed) {
+                return FileOutcome::Error("skipped: wpt serve is down".to_string());
+            }
+            worker.run_test(base_url, path, per_test_timeout)
+        },
     )?;
 
     Ok(selected.iter().cloned().zip(outcomes).collect())
