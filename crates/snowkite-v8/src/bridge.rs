@@ -24,6 +24,9 @@ fn text_decoder_state(isolate: &mut v8::Isolate) -> &mut TextDecoderState {
 }
 
 mod conv;
+mod documents;
+
+pub(crate) use documents::DomRegistryHandle;
 
 use conv::{CoreArgs, FromCoreCall, IntoJsValue};
 
@@ -46,18 +49,23 @@ use conv::{CoreArgs, FromCoreCall, IntoJsValue};
 /// ```
 ///
 /// Each parameter of a typed function is read by its [`FromCoreCall`]
-/// implementation in `conv.rs`: `Rc<DomHandle>` comes from the isolate,
-/// while `u32` and `String` take the next JavaScript argument from
+/// implementation in `conv.rs`: `Rc<DomHandle>` is the document `this`
+/// names, while `u32` and `String` take the next JavaScript argument from
 /// [`CoreArgs`] and convert it with `FromJsValue`, so JavaScript arguments
 /// are numbered left to right. The result becomes a JavaScript value through
-/// [`IntoJsValue`]. The `parentId` entry above
-/// expands to the same code as a hand-written callback:
+/// [`IntoJsValue`]. If a parameter cannot be read, as when `this` names no
+/// document, the function throws and its body does not run. The `parentId`
+/// entry above expands to the same code as a hand-written callback:
 ///
 /// ```ignore
 /// fn callback(scope: &mut v8::PinScope<'_, '_>, args: v8::FunctionCallbackArguments<'_>, mut rv: v8::ReturnValue<'_>) {
 ///     let mut core_args = CoreArgs::new(&args);
-///     let dom: Rc<DomHandle> = FromCoreCall::from_core_call(scope, &mut core_args); // dom_from_scope
-///     let node_id: u32 = FromCoreCall::from_core_call(scope, &mut core_args); // arg_u32(.., 0)
+///     let Some(dom) = <Rc<DomHandle> as FromCoreCall>::from_core_call(scope, &mut core_args) else {
+///         return; // `this` names no document: a TypeError is thrown
+///     };
+///     let Some(node_id) = <u32 as FromCoreCall>::from_core_call(scope, &mut core_args) else {
+///         return;
+///     };
 ///     let result: i32 = { dom.parent_id(node_id) };
 ///     rv.set(IntoJsValue::into_js(result, scope)); // v8::Integer::new(..)
 /// }
@@ -90,7 +98,11 @@ macro_rules! declare_core {
                 mut rv: v8::ReturnValue<'_>,
             ) {
                 let mut core_args = CoreArgs::new(&args);
-                $(let $arg: $ty = FromCoreCall::from_core_call(scope, &mut core_args);)*
+                $(
+                    let Some($arg) = <$ty as FromCoreCall>::from_core_call(scope, &mut core_args) else {
+                        return;
+                    };
+                )*
                 let result $(: $ret)? = $body;
                 rv.set(IntoJsValue::into_js(result, scope));
             }
@@ -110,7 +122,7 @@ macro_rules! declare_core {
 
 declare_core! {
     /// Functions usable before a DOM exists, while `decodeHtml` runs.
-    /// The DOM slot is not set yet, so no entry here may take `Rc<DomHandle>`.
+    /// None of them reads a document.
     fn bind_decoder_core {
         "textEncodingName" => cb_text_encoding_name;
         "decodeText" => cb_decode_text;
@@ -118,8 +130,11 @@ declare_core! {
 }
 
 declare_core! {
-    /// Functions added to the same `core` when `initializePage` builds the page.
-    fn bind_page_core {
+    /// The methods of the `DomHandle` class. Each works on the document its
+    /// `this` names.
+    fn bind_document_methods {
+        "free" => cb_free;
+
         // Tree metadata & reads
         "documentNodeId" => |dom: Rc<DomHandle>| -> u32 { dom.document_node_id() };
         "baseEpoch" => |dom: Rc<DomHandle>| -> f64 { dom.base_epoch() };
@@ -197,11 +212,6 @@ declare_core! {
         "matchMedia" => |dom: Rc<DomHandle>, query: String| -> bool { dom.match_media(&query) };
         "computedStyle" => cb_computed_style;
         "computedStyleValue" => cb_computed_style_value;
-        "getInlinePropertyValue" => |css: String, property: String| -> String {
-            kitesurf_core::get_inline_property_value(&css, &property)
-        };
-
-        "percentEncodeAfterEncoding" => cb_percent_encode_after_encoding;
 
         // Web Animations
         "waapiSetEffect" => |
@@ -234,8 +244,19 @@ declare_core! {
         };
         "waapiRemove" => |dom: Rc<DomHandle>, id: u32| { dom.waapi_remove(id) };
 
-        // Resource, timer, & fetch hooks
+        // Resources
         "pumpResourceMessages" => cb_pump_resource_messages;
+    }
+}
+
+declare_core! {
+    /// Functions added to the same `core` when `initializePage` builds the
+    /// page. None of them reads a document.
+    fn bind_page_core {
+        "getInlinePropertyValue" => |css: String, property: String| -> String {
+            kitesurf_core::get_inline_property_value(&css, &property)
+        };
+        "percentEncodeAfterEncoding" => cb_percent_encode_after_encoding;
         "scheduleTimer" => cb_schedule_timer;
         "clearTimer" => cb_clear_timer;
         "enqueueFetch" => cb_enqueue_fetch;
@@ -245,26 +266,49 @@ declare_core! {
 
 /// Create the private `core` with the decoder functions.
 ///
-/// The functions live on the prototype of `core`, as a wasm-bindgen class's
-/// methods do. The DOM shim relies on this: `installDetachedWrapperHooks`
-/// reads each method from the prototype and shadows it with an own property.
-/// With the functions as own properties, the prototype is `Object.prototype`
-/// and the hooks are skipped without an error.
+/// `core` is a `DomHandle` object whose prototype chain is
+///
+/// ```text
+/// core → functions object → DomHandle.prototype
+/// ```
+///
+/// The functions object holds the decoder functions and, from
+/// [`add_page_core`], the host functions. `DomHandle.prototype` holds the
+/// document methods, so `core.constructor` is the `DomHandle` class, and
+/// `new core.constructor(html, baseUrl)` parses another document, as the DOM
+/// shim's `DOMParser` does.
+///
+/// The functions live on prototypes, as a wasm-bindgen class's methods do.
+/// The DOM shim relies on this: `installDetachedWrapperHooks` reads each
+/// method from the prototype of `core` and shadows it with an own property.
+///
+/// Until [`add_page_core`] runs, `core` names no document and its document
+/// methods throw a `TypeError`.
 pub(crate) fn create_core<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    let methods = v8::Object::new(scope);
-    bind_decoder_core(scope, methods);
-    let core = v8::Object::new(scope);
-    core.set_prototype(scope, methods.into());
+    let (class, core) = documents::create_class(scope);
+    let key = v8::String::new(scope, "prototype").unwrap();
+    let class_prototype = class
+        .get(scope, key.into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        .expect("a class has a prototype object");
+    bind_document_methods(scope, class_prototype);
+
+    let functions = v8::Object::new(scope);
+    functions.set_prototype(scope, class_prototype.into());
+    bind_decoder_core(scope, functions);
+    core.set_prototype(scope, functions.into());
     core
 }
 
-/// Add the page functions to a `core` from [`create_core`].
+/// Add the host functions to a `core` from [`create_core`] and make it name
+/// the page document.
 pub(crate) fn add_page_core<'s>(scope: &mut v8::PinScope<'s, '_>, core: v8::Local<'s, v8::Object>) {
-    let methods = core
+    let functions = core
         .get_prototype(scope)
         .and_then(|prototype| v8::Local::<v8::Object>::try_from(prototype).ok())
         .expect("core must come from create_core");
-    bind_page_core(scope, methods);
+    bind_page_core(scope, functions);
+    documents::attach_page(scope, core);
 }
 
 fn bind_fn<'s>(
@@ -278,14 +322,6 @@ fn bind_fn<'s>(
         .expect("failed to build V8 host function");
     let key = v8::String::new(scope, name).unwrap();
     target.set(scope, key.into(), func.into());
-}
-
-fn dom_from_scope(scope: &v8::PinScope<'_, '_>) -> Rc<DomHandle> {
-    Rc::clone(
-        scope
-            .get_slot::<Rc<DomHandle>>()
-            .expect("missing DomHandle isolate slot"),
-    )
 }
 
 fn host_from_scope(scope: &v8::PinScope<'_, '_>) -> HostCallbacksHandle {
@@ -510,7 +546,9 @@ fn cb_node_info(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     set_json_result(scope, &mut rv, dom.node_info_json(node_id));
 }
@@ -520,7 +558,9 @@ fn cb_node_identity(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     set_json_result(scope, &mut rv, dom.node_identity_json(node_id));
 }
@@ -530,7 +570,9 @@ fn cb_attribute_list(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     set_json_result(scope, &mut rv, dom.attribute_list_json(node_id));
 }
@@ -540,7 +582,9 @@ fn cb_id_attribute(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     match dom.id_attribute(node_id) {
         Some(id) => set_string(scope, &mut rv, &id),
@@ -553,7 +597,9 @@ fn cb_descendants_of(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     let ids = dom.descendants_of(node_id);
     set_u32_array(scope, &mut rv, &ids);
@@ -564,7 +610,9 @@ fn cb_query_selector(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let sel = arg_string(scope, &args, 0);
     match dom.query_selector_native(&sel) {
         Ok(id) => rv.set_int32(id),
@@ -577,7 +625,9 @@ fn cb_query_selector_all(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let sel = arg_string(scope, &args, 0);
     match dom.query_selector_all_native(&sel) {
         Ok(ids) => set_i32_array(scope, &mut rv, &ids),
@@ -590,7 +640,9 @@ fn cb_query_selector_all_in_subtree(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let root_id = arg_u32(scope, &args, 0);
     let sel = arg_string(scope, &args, 1);
     match dom.query_selector_all_in_subtree_native(root_id, &sel) {
@@ -604,7 +656,9 @@ fn cb_matches_in_subtree(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     let sel = arg_string(scope, &args, 1);
     match dom.matches_in_subtree_native(node_id, &sel) {
@@ -618,7 +672,9 @@ fn cb_closest_in_tree(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     let sel = arg_string(scope, &args, 1);
     match dom.closest_in_tree_native(node_id, &sel) {
@@ -632,7 +688,9 @@ fn cb_create_element_ns(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let ns = arg_string(scope, &args, 0);
     let qname = arg_string(scope, &args, 1);
     rv.set_uint32(dom.create_element_ns(&ns, &qname));
@@ -643,7 +701,9 @@ fn cb_set_comment_data(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     let text = arg_string(scope, &args, 1);
     rv.set_bool(dom.set_comment_data(node_id, &text));
@@ -654,7 +714,9 @@ fn cb_deep_clone_node(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     rv.set_uint32(dom.deep_clone_node(node_id));
 }
@@ -664,7 +726,9 @@ fn cb_insert_before_node(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let parent = arg_u32(scope, &args, 0);
     let new_child = arg_u32(scope, &args, 1);
     let ref_child = arg_u32(scope, &args, 2);
@@ -676,7 +740,9 @@ fn cb_replace_child_node(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let new_child = arg_u32(scope, &args, 0);
     let old_child = arg_u32(scope, &args, 1);
     rv.set_bool(dom.replace_child_node(new_child, old_child));
@@ -687,7 +753,9 @@ fn cb_outer_html(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     let html = dom.outer_html(node_id);
     set_string(scope, &mut rv, &html);
@@ -698,7 +766,9 @@ fn cb_inner_html(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     let html = dom.inner_html(node_id);
     set_string(scope, &mut rv, &html);
@@ -709,7 +779,9 @@ fn cb_serialize_xml(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     let scripted_names = arg_string(scope, &args, 1);
     let xml = dom.serialize_xml(node_id, &scripted_names);
@@ -721,7 +793,9 @@ fn cb_attach_shadow(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let host_id = arg_u32(scope, &args, 0);
     let mode = arg_string(scope, &args, 1);
     rv.set_int32(dom.attach_shadow(host_id, &mode));
@@ -732,7 +806,9 @@ fn cb_shadow_host_id(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     rv.set_int32(dom.shadow_host_id(node_id));
 }
@@ -742,7 +818,9 @@ fn cb_containing_shadow_root_id(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     rv.set_int32(dom.containing_shadow_root_id(node_id));
 }
@@ -752,7 +830,9 @@ fn cb_assigned_slot_of(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     rv.set_int32(dom.assigned_slot_of(node_id));
 }
@@ -762,7 +842,9 @@ fn cb_assigned_nodes_of(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let slot_id = arg_u32(scope, &args, 0);
     let ids = dom.assigned_nodes_of(slot_id);
     set_u32_array(scope, &mut rv, &ids);
@@ -773,7 +855,9 @@ fn cb_detached_roots(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let ids = arg_u32_vec(scope, &args, 0);
     let roots = dom.detached_roots(ids);
     set_i32_array(scope, &mut rv, &roots);
@@ -781,19 +865,23 @@ fn cb_detached_roots(
 
 fn cb_layout_mode(
     scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
+    args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     set_string(scope, &mut rv, &dom.layout_mode_str());
 }
 
 fn cb_viewport_size(
     scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
+    args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let size = dom.viewport_size();
     set_u32_array(scope, &mut rv, &size);
 }
@@ -803,7 +891,9 @@ fn cb_computed_style(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     let pseudo = v8::Local::<v8::String>::try_from(args.get(1))
         .ok()
@@ -820,7 +910,9 @@ fn cb_computed_style_value(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let node_id = arg_u32(scope, &args, 0);
     let property = arg_string(scope, &args, 1);
     match dom.computed_style_value(node_id, &property) {
@@ -1000,12 +1092,23 @@ fn throw_range_error(scope: &mut v8::PinScope<'_, '_>, message: &str) {
     }
 }
 
-fn cb_pump_resource_messages(
-    scope: &mut v8::PinScope<'_, '_>,
+/// wasm-bindgen's `free`. The document is released once nothing reaches its
+/// handle, so this does nothing.
+fn cb_free(
+    _scope: &mut v8::PinScope<'_, '_>,
     _args: v8::FunctionCallbackArguments<'_>,
     _rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+}
+
+fn cb_pump_resource_messages(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    _rv: v8::ReturnValue<'_>,
+) {
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     dom.pump_resource_messages();
 }
 
@@ -1014,7 +1117,9 @@ fn cb_apply_ops(
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_>,
 ) {
-    let dom = dom_from_scope(scope);
+    let Some(dom) = documents::document_of(scope, args.this()) else {
+        return;
+    };
     let json = arg_string(scope, &args, 0);
     match dom.apply_ops(&json) {
         Ok(applied) => rv.set_uint32(applied),
@@ -1029,7 +1134,7 @@ fn cb_apply_ops(
 
 #[cfg(test)]
 mod tests {
-    use super::{add_page_core, create_core, TextDecoderState};
+    use super::{add_page_core, create_core, DomRegistryHandle, TextDecoderState};
     use crate::host_callbacks::test_host;
     use crate::{DomHandle, InitialPageState, JsRuntime};
 
@@ -1050,6 +1155,154 @@ mod tests {
             Ok(result.to_rust_string_lossy(scope))
         })
         .unwrap()
+    }
+
+    /// The number of documents the runtime's registry holds.
+    fn document_count(rt: &mut JsRuntime) -> usize {
+        rt.with_scope(|scope| Ok(scope.get_slot::<DomRegistryHandle>().unwrap().len()))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_handle_from_the_core_constructor_parses_its_own_document() {
+        let dom = DomHandle::new(r#"<p id="page"></p>"#, "https://example.com/");
+        let mut rt = JsRuntime::new(dom, test_host());
+
+        // The same call as `DomHandleCtor` in the DOM shim's `DOMParser`.
+        let result = call_with_core(
+            &mut rt,
+            r#"(core) => {
+                const parsed = new core.constructor('<p id="parsed"></p>', "https://example.com/");
+                return [
+                    core.constructor.name,
+                    parsed instanceof core.constructor,
+                    core.getElementById("page") >= 0,
+                    core.getElementById("parsed"),
+                    parsed.getElementById("parsed") >= 0,
+                    parsed.getElementById("page"),
+                ].join(",");
+            }"#,
+        );
+
+        assert_eq!(result, "DomHandle,true,true,-1,true,-1");
+    }
+
+    #[test]
+    fn a_document_method_throws_a_type_error_without_a_handle_as_this() {
+        let dom = DomHandle::new("<p></p>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom, test_host());
+
+        let result = call_with_core(
+            &mut rt,
+            r#"(core) => {
+                const attempt = (f) => {
+                    try { f(); return "no error"; }
+                    catch (e) { return `${e.constructor.name}: ${e.message}`; }
+                };
+                const DomHandle = core.constructor;
+                const detached = core.documentNodeId;
+                return [
+                    attempt(() => detached()),
+                    attempt(() => DomHandle.prototype.documentNodeId.call({})),
+                    attempt(() => DomHandle("<p></p>", "https://example.com/")),
+                    typeof core.documentNodeId.call(core),
+                ].join("|");
+            }"#,
+        );
+
+        assert_eq!(
+            result,
+            "TypeError: Illegal invocation|TypeError: Illegal invocation|\
+             TypeError: Class constructor DomHandle cannot be invoked without 'new'|number"
+        );
+    }
+
+    #[test]
+    fn the_decoder_core_names_no_document_until_the_page_is_added() {
+        let dom = DomHandle::new("<p></p>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom, test_host());
+
+        let result = rt
+            .with_scope(|scope| {
+                let core = create_core(scope);
+                let read = |scope: &mut v8::PinScope<'_, '_>| {
+                    let source = v8::String::new(
+                        scope,
+                        "(core) => { try { return String(core.documentNodeId()); } \
+                         catch (e) { return e.constructor.name; } }",
+                    )
+                    .unwrap();
+                    let function = v8::Script::compile(scope, source, None)
+                        .and_then(|script| script.run(scope))
+                        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+                        .unwrap();
+                    let receiver = v8::undefined(scope).into();
+                    function
+                        .call(scope, receiver, &[core.into()])
+                        .unwrap()
+                        .to_rust_string_lossy(scope)
+                };
+                let before = read(scope);
+                add_page_core(scope, core);
+                let after = read(scope);
+                Ok(format!("{before},{}", after.parse::<u32>().is_ok()))
+            })
+            .unwrap();
+
+        assert_eq!(result, "TypeError,true");
+    }
+
+    #[test]
+    fn a_parsed_document_is_released_when_its_handle_is_collected() {
+        let dom = DomHandle::new("<p></p>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom, test_host());
+        assert_eq!(document_count(&mut rt), 1);
+
+        call_with_core(
+            &mut rt,
+            r#"(core) => {
+                globalThis.kept = new core.constructor("<i></i>", "https://example.com/");
+                new core.constructor("<b></b>", "https://example.com/");
+                return "";
+            }"#,
+        );
+        rt.with_scope(|scope| {
+            scope.low_memory_notification();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(document_count(&mut rt), 2);
+
+        rt.eval_to_string("kept = null").unwrap();
+        rt.with_scope(|scope| {
+            scope.low_memory_notification();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(document_count(&mut rt), 1);
+    }
+
+    #[test]
+    fn parsed_documents_are_released_with_the_isolate() {
+        let dom = DomHandle::new("<p></p>", "https://example.com/");
+        let mut rt = JsRuntime::new(dom, test_host());
+        call_with_core(
+            &mut rt,
+            r#"(core) => {
+                globalThis.kept = new core.constructor("<i></i>", "https://example.com/");
+                return "";
+            }"#,
+        );
+        let registry = rt
+            .with_scope(|scope| Ok(scope.get_slot::<DomRegistryHandle>().unwrap().clone()))
+            .unwrap();
+        assert_eq!(registry.len(), 2);
+
+        drop(rt);
+
+        // The parsed document went with its finalizer. Nothing removes the
+        // page's entry; the registry itself is freed with its last `Rc`.
+        assert_eq!(registry.len(), 1);
     }
 
     #[test]

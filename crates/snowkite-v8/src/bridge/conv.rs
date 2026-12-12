@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
-use super::{dom_from_scope, string_from_value, throw_error, u32_array, u32_from_value};
+use super::documents::document_of;
+use super::{string_from_value, throw_error, u32_array, u32_from_value};
 
 /// The JavaScript arguments of one call, read left to right.
 pub(super) struct CoreArgs<'a, 's> {
@@ -18,6 +19,11 @@ impl<'a, 's> CoreArgs<'a, 's> {
         Self { args, next: 0 }
     }
 
+    /// The receiver of the call.
+    pub(super) fn this(&self) -> v8::Local<'s, v8::Object> {
+        self.args.this()
+    }
+
     /// Return the next argument and move past it. Past the last argument this
     /// is `undefined`, as V8 returns for an out-of-range index.
     pub(super) fn next_value(&mut self) -> v8::Local<'s, v8::Value> {
@@ -28,22 +34,34 @@ impl<'a, 's> CoreArgs<'a, 's> {
 }
 
 /// A parameter of a typed core function.
+///
+/// `None` means the call cannot go on. The implementation has thrown, and the
+/// function returns without running its body.
 pub(super) trait FromCoreCall: Sized {
-    fn from_core_call(scope: &mut v8::PinScope<'_, '_>, args: &mut CoreArgs<'_, '_>) -> Self;
+    fn from_core_call(
+        scope: &mut v8::PinScope<'_, '_>,
+        args: &mut CoreArgs<'_, '_>,
+    ) -> Option<Self>;
 }
 
-/// The page DOM, read from the isolate slot set when the runtime is bound.
-/// It reads no argument.
+/// The document `this` names. It reads no argument. If `this` is not a
+/// `DomHandle` object naming a live document, a `TypeError` is thrown.
 impl FromCoreCall for Rc<DomHandle> {
-    fn from_core_call(scope: &mut v8::PinScope<'_, '_>, _args: &mut CoreArgs<'_, '_>) -> Self {
-        dom_from_scope(scope)
+    fn from_core_call(
+        scope: &mut v8::PinScope<'_, '_>,
+        args: &mut CoreArgs<'_, '_>,
+    ) -> Option<Self> {
+        document_of(scope, args.this())
     }
 }
 
 /// A value converted from the next JavaScript argument.
 impl<T: FromJsValue> FromCoreCall for T {
-    fn from_core_call(scope: &mut v8::PinScope<'_, '_>, args: &mut CoreArgs<'_, '_>) -> Self {
-        T::from_js(scope, args.next_value())
+    fn from_core_call(
+        scope: &mut v8::PinScope<'_, '_>,
+        args: &mut CoreArgs<'_, '_>,
+    ) -> Option<Self> {
+        Some(T::from_js(scope, args.next_value()))
     }
 }
 
@@ -196,7 +214,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use super::super::bind_fn;
+    use super::super::{add_page_core, bind_fn, create_core};
     use super::{CoreArgs, FromCoreCall, FromJsValue, IntoJsValue};
     use crate::host_callbacks::test_host;
     use crate::{DomHandle, JsRuntime};
@@ -451,25 +469,31 @@ mod tests {
         _rv: v8::ReturnValue<'_>,
     ) {
         let mut args = CoreArgs::new(&args);
-        let _dom = <Rc<DomHandle>>::from_core_call(scope, &mut args);
+        let dom = <Rc<DomHandle>>::from_core_call(scope, &mut args);
         let number = u32::from_core_call(scope, &mut args);
         let text = String::from_core_call(scope, &mut args);
-        READ.with(|read| *read.borrow_mut() = Some((number, text)));
+        assert!(dom.is_some(), "`this` names the page document");
+        READ.with(|read| *read.borrow_mut() = number.zip(text));
     }
 
     #[test]
     fn core_call_reads_arguments_left_to_right() {
         with_scope(|scope| {
+            // The DOM comes from `this`, a page `core`.
+            let core = create_core(scope);
+            add_page_core(scope, core);
+            bind_fn(scope, core, "read", read_dom_u32_string);
             let global = scope.get_current_context().global(scope);
-            bind_fn(scope, global, "read", read_dom_u32_string);
+            let key = v8::String::new(scope, "core").unwrap();
+            global.set(scope, key.into(), core.into());
             for (call, number, text) in [
                 // The DOM reads no argument, so 7 is the `u32`.
-                ("read(7, 'x')", 7, "x"),
+                ("core.read(7, 'x')", 7, "x"),
                 // Missing arguments are `undefined`.
-                ("read(7)", 7, "undefined"),
-                ("read()", 0, "undefined"),
+                ("core.read(7)", 7, "undefined"),
+                ("core.read()", 0, "undefined"),
                 // Extra arguments are ignored.
-                ("read(7, 'x', 'extra')", 7, "x"),
+                ("core.read(7, 'x', 'extra')", 7, "x"),
             ] {
                 js(scope, call);
                 let read = READ.with(|read| read.borrow_mut().take());
