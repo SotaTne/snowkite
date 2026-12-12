@@ -24,11 +24,11 @@ const DOCUMENT_ID_FIELD: usize = 0;
 
 pub(crate) type DomRegistryHandle = Rc<RefCell<DomRegistry>>;
 
-/// The documents of one isolate, by id.
-#[derive(Default)]
+/// The documents of one isolate, by id. The page document is always
+/// registered.
 pub(crate) struct DomRegistry {
     next_id: u32,
-    page_id: Option<u32>,
+    page_id: u32,
     entries: HashMap<u32, DomEntry>,
 }
 
@@ -42,11 +42,17 @@ struct DomEntry {
 
 impl DomRegistry {
     /// Create a registry holding the page document.
-    pub(crate) fn with_page(page: &Rc<DomHandle>) -> DomRegistryHandle {
-        let mut registry = Self::default();
-        let id = registry.insert(page);
-        registry.page_id = Some(id);
-        Rc::new(RefCell::new(registry))
+    pub(crate) fn new(page: &Rc<DomHandle>) -> DomRegistryHandle {
+        let page_id = 0;
+        let page_entry = DomEntry {
+            dom: Rc::downgrade(page),
+            handle: None,
+        };
+        Rc::new(RefCell::new(Self {
+            next_id: page_id + 1,
+            page_id,
+            entries: HashMap::from([(page_id, page_entry)]),
+        }))
     }
 
     fn insert(&mut self, dom: &Rc<DomHandle>) -> u32 {
@@ -157,8 +163,8 @@ fn construct(
 pub(super) fn attach_page(scope: &mut v8::PinScope<'_, '_>, core: v8::Local<'_, v8::Object>) {
     let page_id = scope
         .get_slot::<DomRegistryHandle>()
-        .and_then(|registry| registry.borrow().page_id)
-        .expect("the page document must be registered before the page core is built");
+        .map(|registry| registry.borrow().page_id)
+        .expect("the registry must be in its slot before the page core is built");
     set_document_id(scope, core, page_id);
 }
 

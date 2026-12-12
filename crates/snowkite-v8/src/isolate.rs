@@ -88,7 +88,7 @@ impl JsRuntime {
 
         v8.enable_uncaught_stack_traces(10);
         v8.set_promise_reject_callback(promise_reject_callback);
-        v8.set_slot(DomRegistry::with_page(&dom));
+        v8.set_slot(DomRegistry::new(&dom));
         v8.set_slot(unhandled_rejections.clone());
         v8.set_slot(host);
 
