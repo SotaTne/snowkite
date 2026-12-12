@@ -1,7 +1,17 @@
 //! Reusable subprocess helpers for suite setup commands.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+/// Send `signal` (a name such as `INT` or `KILL`) to every process in the process
+/// group `pgid`, through `kill(1)`. A group with no processes left is not an error.
+pub fn signal_process_group(pgid: u32, signal: &str) {
+    let _ = Command::new("kill")
+        .args(["-s", signal, "--", &format!("-{pgid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
 
 /// Run an external command with inherited stdio and return an error on non-zero exit.
 pub fn run_checked(tag: &str, cmd: &str, args: &[&str], cwd: &Path) -> Result<(), String> {
