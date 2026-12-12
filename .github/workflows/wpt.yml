@@ -189,6 +189,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # `wpt serve`'s own log: the record of why a shard stopped with an
+      # infrastructure failure (exit 2).
+      - name: Upload wpt serve log
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: wpt-serve-log-${{ matrix.shard }}
+          path: tests/.cache/wpt-results/wpt-serve.log
+          if-no-files-found: ignore
+          retention-days: 7
+
   summary:
     name: WPT Summary
     needs: [build, wpt]
