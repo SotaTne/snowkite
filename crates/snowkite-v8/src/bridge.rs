@@ -26,9 +26,7 @@ fn text_decoder_state(isolate: &mut v8::Isolate) -> &mut TextDecoderState {
 mod conv;
 mod documents;
 
-pub(crate) use documents::DomRegistry;
-#[cfg(test)]
-use documents::DomRegistryHandle;
+pub(crate) use documents::DomRegistryHandle;
 
 use conv::{CoreArgs, FromCoreCall, IntoJsValue};
 
@@ -1161,14 +1159,8 @@ mod tests {
 
     /// The number of documents the runtime's registry holds.
     fn document_count(rt: &mut JsRuntime) -> usize {
-        rt.with_scope(|scope| {
-            Ok(scope
-                .get_slot::<DomRegistryHandle>()
-                .unwrap()
-                .borrow()
-                .len())
-        })
-        .unwrap()
+        rt.with_scope(|scope| Ok(scope.get_slot::<DomRegistryHandle>().unwrap().len()))
+            .unwrap()
     }
 
     #[test]
@@ -1304,13 +1296,13 @@ mod tests {
         let registry = rt
             .with_scope(|scope| Ok(scope.get_slot::<DomRegistryHandle>().unwrap().clone()))
             .unwrap();
-        assert_eq!(registry.borrow().len(), 2);
+        assert_eq!(registry.len(), 2);
 
         drop(rt);
 
         // The parsed document went with its finalizer. Nothing removes the
         // page's entry; the registry itself is freed with its last `Rc`.
-        assert_eq!(registry.borrow().len(), 1);
+        assert_eq!(registry.len(), 1);
     }
 
     #[test]

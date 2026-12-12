@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use kitesurf_core::DomHandle;
 
-use crate::bridge::DomRegistry;
+use crate::bridge::DomRegistryHandle;
 use crate::dom_shim::hooks::{take_init_hooks, PageHookHandles, PageHooks};
 use crate::dom_shim::initialize::{decode_html, initialize_page};
 use crate::dom_shim::InitialPageState;
@@ -88,7 +88,7 @@ impl JsRuntime {
 
         v8.enable_uncaught_stack_traces(10);
         v8.set_promise_reject_callback(promise_reject_callback);
-        v8.set_slot(DomRegistry::new(&dom));
+        v8.set_slot(DomRegistryHandle::new(&dom));
         v8.set_slot(unhandled_rejections.clone());
         v8.set_slot(host);
 
