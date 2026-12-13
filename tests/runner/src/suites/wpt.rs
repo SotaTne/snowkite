@@ -22,7 +22,7 @@ use self::harness::FileOutcome;
 use self::server::WptServer;
 
 /// Exit status for a run that could not measure the browser, such as one whose
-/// `wpt serve` died. Test failures exit with 1.
+/// `wpt serve` did not start or died. Test failures exit with 1.
 const INFRA_FAILURE: u8 = 2;
 
 pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
@@ -65,12 +65,18 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
         .min(selected.len())
         .max(1);
     let work_dir = cfg.results_dir("wpt");
-    let server = WptServer::start(&wpt_dir, &work_dir).await?;
     let shard_note = args
         .common
         .shard
         .map(|s| format!(" [shard {s}]"))
         .unwrap_or_default();
+    let server = match WptServer::start(&wpt_dir, &work_dir).await {
+        Ok(server) => server,
+        Err(e) => {
+            eprintln!("[wpt] infrastructure failure{shard_note}: {e}");
+            return Ok(ExitCode::from(INFRA_FAILURE));
+        }
+    };
     println!(
         "[wpt] running {} test(s) with {jobs} worker(s){shard_note} against {}{}",
         selected.len(),
