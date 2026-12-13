@@ -223,6 +223,23 @@ impl WptServer {
         wait_until_ready(&mut probe).await
     }
 
+    /// Whether the launched server still serves every subserver. An external server
+    /// is not owned by this runner and always counts as healthy.
+    pub async fn health(&mut self) -> Result<(), String> {
+        let Some(child) = self.child.as_mut() else {
+            return Ok(());
+        };
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("`python3 wpt serve` exited ({status})"));
+        }
+        match first_port_down(&mut LocalPorts).await {
+            Some((scheme, port)) => Err(format!(
+                "{scheme} on port {port} stopped accepting connections"
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub fn base_url(&self) -> &str {
         &self.base_url
     }

@@ -6,6 +6,7 @@ mod server;
 mod setup;
 mod transport;
 
+use std::future::Future;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -64,7 +65,7 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
         .min(selected.len())
         .max(1);
     let work_dir = cfg.results_dir("wpt");
-    let mut server = WptServer::start(&wpt_dir, &work_dir).await?;
+    let server = WptServer::start(&wpt_dir, &work_dir).await?;
     let shard_note = args
         .common
         .shard
@@ -90,7 +91,7 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
     // Run V8 isolates on dedicated OS worker threads (`JsRuntime` is `!Send` and
     // `SnapshotGate` allows true multi-thread parallelism for `SnapshotKey::DomShim`).
     let worker_server_down = Arc::clone(&server_down);
-    let mut workers = tokio::task::spawn_blocking(move || {
+    let workers = tokio::task::spawn_blocking(move || {
         executor::execute_parallel(
             &selected_owned,
             &base_url,
@@ -100,33 +101,19 @@ pub async fn run(cfg: &SuiteConfig, args: WptArgs) -> Result<ExitCode, String> {
         )
     });
 
-    // Watch the server while the tests run. Once it is gone every later test would
-    // fail on a refused connection, so stop the workers and report the run as an
-    // infrastructure failure rather than as test results.
-    let server_exit = tokio::select! {
-        joined = &mut workers => {
-            let outcomes = joined.map_err(|e| format!("WPT worker pool panicked: {e}"))??;
-            Ok(outcomes)
-        }
-        reason = server.exited() => Err(reason),
-    };
-    let outcomes = match server_exit {
-        Ok(outcomes) => outcomes,
-        Err(reason) => {
-            server_down.store(true, Ordering::Relaxed);
-            let _ = workers.await;
-            let elapsed = started.elapsed().as_secs_f64();
-            eprintln!(
-                "[wpt] infrastructure failure{shard_note}: {}",
-                server.failure_message(&format!("{reason} after {elapsed:.2}s of testing"))
-            );
-            server.stop().await;
+    // Measured when the workers finish, so stopping the server does not count.
+    let workers = async move { (workers.await, started.elapsed()) };
+    let (outcomes, duration) = match supervise(server, workers, &server_down, started).await {
+        RunEnd::Finished((joined, duration)) => (
+            joined.map_err(|e| format!("WPT worker pool panicked: {e}"))??,
+            duration,
+        ),
+        RunEnd::ServerDown(message) => {
+            eprintln!("[wpt] infrastructure failure{shard_note}: {message}");
             return Ok(ExitCode::from(INFRA_FAILURE));
         }
     };
-
-    let duration_ms = started.elapsed().as_millis() as u64;
-    server.stop().await;
+    let duration_ms = duration.as_millis() as u64;
 
     let report = aggregate_outcomes(
         &outcomes,
@@ -172,6 +159,80 @@ fn area_of_path(test_path: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or("root")
         .to_string()
+}
+
+/// The parts of [`WptServer`] that [`supervise`] uses, so tests can drive it.
+trait Supervised {
+    /// Resolves once the server process exits.
+    async fn exited(&mut self) -> String;
+    /// `Err` once the server stopped serving, even before its process exits.
+    async fn health(&mut self) -> Result<(), String>;
+    fn failure_message(&self, reason: &str) -> String;
+    async fn stop(self);
+}
+
+impl Supervised for WptServer {
+    async fn exited(&mut self) -> String {
+        WptServer::exited(self).await
+    }
+    async fn health(&mut self) -> Result<(), String> {
+        WptServer::health(self).await
+    }
+    fn failure_message(&self, reason: &str) -> String {
+        WptServer::failure_message(self, reason)
+    }
+    async fn stop(self) {
+        WptServer::stop(self).await
+    }
+}
+
+/// How a run ended.
+#[derive(Debug, PartialEq)]
+enum RunEnd<T> {
+    /// The workers finished while the server was serving: `T` measured the browser.
+    Finished(T),
+    /// The server died during the run; the message carries the end of its log.
+    ServerDown(String),
+}
+
+/// Watch `server` while `workers` run, then stop it on every path.
+///
+/// A dying server shows up in two ways. Its subservers stop accepting connections
+/// first, and the tests running then fail on refused connections; its process exits
+/// a moment later. So once `workers` finish, the server's health is checked again
+/// before their results are trusted. If the exit wins instead, `server_down` tells the
+/// workers to skip what is left and they are awaited before the server is stopped.
+/// When both are ready at once the exit is taken, as the results may already be bad.
+async fn supervise<S: Supervised, T>(
+    mut server: S,
+    workers: impl Future<Output = T>,
+    server_down: &AtomicBool,
+    started: Instant,
+) -> RunEnd<T> {
+    tokio::pin!(workers);
+    let first = tokio::select! {
+        biased;
+        reason = server.exited() => Err(reason),
+        out = &mut workers => Ok(out),
+    };
+    let reason = match first {
+        Ok(out) => match server.health().await {
+            Ok(()) => {
+                server.stop().await;
+                return RunEnd::Finished(out);
+            }
+            Err(reason) => reason,
+        },
+        Err(reason) => {
+            server_down.store(true, Ordering::Relaxed);
+            let _ = workers.await;
+            reason
+        }
+    };
+    let elapsed = started.elapsed().as_secs_f64();
+    let message = server.failure_message(&format!("{reason} after {elapsed:.2}s of testing"));
+    server.stop().await;
+    RunEnd::ServerDown(message)
 }
 
 fn aggregate_outcomes(
@@ -246,6 +307,159 @@ fn aggregate_outcomes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use tokio::sync::oneshot;
+
+    /// A server whose exit and health a test controls.
+    struct FakeServer {
+        /// Resolves `exited()`; `None` keeps it pending forever.
+        exit: Option<oneshot::Receiver<String>>,
+        health: Result<(), String>,
+        stopped: Rc<Cell<bool>>,
+    }
+
+    impl FakeServer {
+        fn new(exit: Option<oneshot::Receiver<String>>, health: Result<(), &str>) -> Self {
+            Self {
+                exit,
+                health: health.map_err(str::to_string),
+                stopped: Rc::default(),
+            }
+        }
+    }
+
+    impl Supervised for FakeServer {
+        async fn exited(&mut self) -> String {
+            match self.exit.take() {
+                Some(rx) => rx.await.unwrap(),
+                None => std::future::pending().await,
+            }
+        }
+        async fn health(&mut self) -> Result<(), String> {
+            self.health.clone()
+        }
+        fn failure_message(&self, reason: &str) -> String {
+            format!("{reason} [log tail]")
+        }
+        async fn stop(self) {
+            self.stopped.set(true);
+        }
+    }
+
+    fn exited_now(reason: &str) -> Option<oneshot::Receiver<String>> {
+        let (tx, rx) = oneshot::channel();
+        tx.send(reason.to_string()).unwrap();
+        Some(rx)
+    }
+
+    /// Workers that run until `server_down` is set, then report that they drained.
+    async fn until_flag(flag: &AtomicBool) -> &'static str {
+        while !flag.load(Ordering::Relaxed) {
+            tokio::task::yield_now().await;
+        }
+        "drained"
+    }
+
+    async fn run<T>(
+        server: FakeServer,
+        workers: impl Future<Output = T>,
+        flag: &AtomicBool,
+    ) -> (RunEnd<T>, bool) {
+        let stopped = Rc::clone(&server.stopped);
+        let end = supervise(server, workers, flag, Instant::now()).await;
+        (end, stopped.get())
+    }
+
+    // The cases below are every order of "workers finish" (W), "subservers stop
+    // serving" (D) and "the process exit is seen" (R) from a model of the run, with
+    // the workers ending in success or error. Every path must stop the server, and
+    // results the workers produced after D must never be reported.
+
+    #[tokio::test]
+    async fn workers_finishing_on_a_healthy_server_are_reported() {
+        // W alone, or W before D and R: the server served every test.
+        let flag = AtomicBool::new(false);
+        let (end, stopped) = run(FakeServer::new(None, Ok(())), async { "ok" }, &flag).await;
+        assert_eq!(end, RunEnd::Finished("ok"));
+        assert!(stopped);
+        assert!(!flag.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn workers_failing_on_a_healthy_server_still_stop_it() {
+        let flag = AtomicBool::new(false);
+        let (end, stopped) = run(
+            FakeServer::new(None, Ok(())),
+            async { Err::<(), _>("pool error") },
+            &flag,
+        )
+        .await;
+        assert_eq!(end, RunEnd::Finished(Err("pool error")));
+        assert!(stopped, "a worker error must not leave subservers running");
+    }
+
+    #[tokio::test]
+    async fn workers_finishing_after_subservers_stopped_are_not_reported() {
+        // D before W, R not seen yet: the tests that ran after D failed on refused
+        // connections, so only the health check can tell.
+        for workers_result in [Ok(()), Err("pool error")] {
+            let flag = AtomicBool::new(false);
+            let (end, stopped) = run(
+                FakeServer::new(None, Err("ws on port 8004 stopped accepting connections")),
+                async { workers_result },
+                &flag,
+            )
+            .await;
+            assert_eq!(
+                end,
+                RunEnd::ServerDown(
+                    "ws on port 8004 stopped accepting connections after 0.00s of testing \
+                     [log tail]"
+                        .to_string()
+                ),
+                "{workers_result:?}"
+            );
+            assert!(stopped);
+        }
+    }
+
+    #[tokio::test]
+    async fn exit_during_the_run_drains_the_workers_and_stops_the_server() {
+        // D, R, then W: the exit is seen while the workers still run.
+        let flag = AtomicBool::new(false);
+        let (end, stopped) = run(
+            FakeServer::new(
+                exited_now("`python3 wpt serve` exited (exit status: 1)"),
+                Ok(()),
+            ),
+            until_flag(&flag),
+            &flag,
+        )
+        .await;
+        assert!(
+            matches!(&end, RunEnd::ServerDown(m) if m.starts_with("`python3 wpt serve` exited")),
+            "{end:?}"
+        );
+        assert!(flag.load(Ordering::Relaxed), "workers must be told to skip");
+        assert!(stopped);
+    }
+
+    #[tokio::test]
+    async fn exit_and_finished_workers_seen_together_count_as_server_down() {
+        // W and R ready at the same poll: the results may already be bad.
+        for workers_result in [Ok(()), Err("pool error")] {
+            let flag = AtomicBool::new(false);
+            let (end, stopped) = run(
+                FakeServer::new(exited_now("exited"), Ok(())),
+                async { workers_result },
+                &flag,
+            )
+            .await;
+            assert!(matches!(end, RunEnd::ServerDown(_)), "{workers_result:?}");
+            assert!(stopped);
+        }
+    }
 
     #[test]
     fn aggregate_outcomes_computes_overall_and_per_area_totals() {
