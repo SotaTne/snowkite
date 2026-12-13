@@ -60,20 +60,35 @@ pub fn execute_parallel(
     server_down: &AtomicBool,
 ) -> Result<Vec<(String, FileOutcome)>, String> {
     let resource_cache = new_resource_cache();
-    let outcomes = pool::run_parallel(
+    run_guarded(
         selected,
         jobs,
         || WptWorker::new(Arc::clone(&resource_cache)),
-        |worker, path| {
-            if server_down.load(Ordering::Relaxed) {
-                return FileOutcome::Error("skipped: wpt serve is down".to_string());
-            }
-            worker.run_test(base_url, path, per_test_timeout)
-        },
-    )?;
+        |worker, path| worker.run_test(base_url, path, per_test_timeout),
+        server_down,
+    )
+}
 
+/// [`pool::run_parallel`] over `selected`, skipping every test that a worker picks up
+/// after `server_down` is set. A test already past that check still runs, so at most
+/// one test per worker starts after the flag.
+fn run_guarded<W>(
+    selected: &[String],
+    jobs: usize,
+    init_worker: impl Fn() -> Result<W, String> + Sync,
+    run: impl Fn(&mut W, &str) -> FileOutcome + Sync,
+    server_down: &AtomicBool,
+) -> Result<Vec<(String, FileOutcome)>, String> {
+    let outcomes = pool::run_parallel(selected, jobs, init_worker, |worker, path| {
+        if server_down.load(Ordering::Relaxed) {
+            return FileOutcome::Error(SKIPPED_SERVER_DOWN.to_string());
+        }
+        run(worker, path)
+    })?;
     Ok(selected.iter().cloned().zip(outcomes).collect())
 }
+
+const SKIPPED_SERVER_DOWN: &str = "skipped: wpt serve is down";
 
 async fn run_single_test(
     url: &str,
@@ -130,4 +145,118 @@ async fn run_single_test(
     };
 
     classify_page_result(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn paths(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("/t{i}.html")).collect()
+    }
+
+    fn ran(path: &str) -> FileOutcome {
+        FileOutcome::Error(format!("ran {path}"))
+    }
+
+    fn skipped() -> FileOutcome {
+        FileOutcome::Error(SKIPPED_SERVER_DOWN.to_string())
+    }
+
+    #[test]
+    fn a_server_down_before_the_run_skips_every_test() {
+        let flag = AtomicBool::new(true);
+        let calls = AtomicUsize::new(0);
+        let out = run_guarded(
+            &paths(5),
+            3,
+            || Ok(()),
+            |_, path| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                ran(path)
+            },
+            &flag,
+        )
+        .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            out,
+            paths(5)
+                .into_iter()
+                .map(|p| (p, skipped()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn with_one_worker_every_test_after_the_flag_is_skipped() {
+        // The flag goes up while each test in turn runs.
+        for down_at in 0..4 {
+            let flag = AtomicBool::new(false);
+            let selected = paths(4);
+            let out = run_guarded(
+                &selected,
+                1,
+                || Ok(()),
+                |_, path| {
+                    if path == selected[down_at] {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    ran(path)
+                },
+                &flag,
+            )
+            .unwrap();
+            let expected: Vec<_> = selected
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.clone(), if i <= down_at { ran(p) } else { skipped() }))
+                .collect();
+            assert_eq!(out, expected, "flag set during test {down_at}");
+        }
+    }
+
+    #[test]
+    fn with_many_workers_each_test_runs_once_and_late_starts_are_bounded() {
+        // The model of fetch / check / run across workers allows a test to start
+        // after the flag only if its worker checked before it: one per worker.
+        const JOBS: usize = 4;
+        for down_at in [0, 1, 17, 99] {
+            let flag = AtomicBool::new(false);
+            let late_starts = AtomicUsize::new(0);
+            let selected = paths(100);
+            let out = run_guarded(
+                &selected,
+                JOBS,
+                || Ok(()),
+                |_, path| {
+                    if flag.load(Ordering::Relaxed) {
+                        late_starts.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if path == selected[down_at] {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    std::thread::yield_now();
+                    ran(path)
+                },
+                &flag,
+            )
+            .unwrap();
+            assert_eq!(out.len(), selected.len());
+            for ((path, outcome), expected) in out.iter().zip(&selected) {
+                assert_eq!(path, expected, "order must be kept");
+                assert!(
+                    *outcome == ran(path) || *outcome == skipped(),
+                    "{path}: {outcome:?}"
+                );
+            }
+            assert_eq!(out[down_at].1, ran(&selected[down_at]));
+            assert!(
+                late_starts.load(Ordering::Relaxed) < JOBS,
+                "down_at {down_at}: {} tests started after the flag",
+                late_starts.load(Ordering::Relaxed)
+            );
+        }
+    }
 }
