@@ -187,6 +187,9 @@ impl WptServer {
             &["wpt", "serve", "--no-h2", "--config", &config_str],
             &log_path,
         )?;
+        if let Some(pgid) = child.id() {
+            process::stop_group_on_signal(pgid, SHUTDOWN_GRACE);
+        }
         let mut server = Self {
             base_url: format!("http://{HOST}:{}", http_port()),
             process_group: child.id(),
@@ -289,6 +292,7 @@ impl WptServer {
         }
         let _ = child.kill().await;
         let _ = child.wait().await;
+        process::forget_group_on_signal();
     }
 }
 
