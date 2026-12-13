@@ -1,3 +1,4 @@
+import type { decodeHtmlBytes as upstreamDecodeHtml } from "@kitesurf/dom-shim/html-encoding.ts";
 // Declarative per-isolate bootstrap wiring: connects Kitesurf's `dom-shim` and
 // Snowkite's Web API extensions to the private Rust `core` / `hooks` channel.
 
@@ -53,7 +54,7 @@ function installDomShimGlobals(global: Record<string, unknown>, bag: DomShimBag)
 
 export function createInitHooks(
   buildDom: BuildDom,
-  decodeHtmlBytes: (bytes: Uint8Array, contentType: string) => { html: string; charset: string },
+  decodeHtmlBytes: typeof upstreamDecodeHtml,
 ): InitHooks {
   function decodeHtml(core: TextDecoderHost, bytes: Uint8Array, contentType: string) {
     configureTextDecoder(core);

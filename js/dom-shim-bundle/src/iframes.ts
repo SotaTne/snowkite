@@ -1,22 +1,19 @@
+import type * as Idl from "@kitesurf/dom-shim/idl/types.generated.ts";
+import type { decodeHtmlBytes } from "@kitesurf/dom-shim/html-encoding.ts";
 import type { BootstrapContext } from "./globals.ts";
 
-type DecodeHtml = (bytes: Uint8Array, contentType: string) => { html: string; charset: string };
-
-interface FrameDocument {
+// Kitesurf's parser and iframe getters use private fields outside Web IDL.
+type FrameDocument = Idl.Document & {
   _baseUrl: string;
   _characterSet: string;
-}
+};
 
-interface FrameElement {
-  readonly baseURI: string;
-  readonly isConnected: boolean;
-  getAttribute(name: string): string | null;
-  dispatchEvent(event: Event): boolean;
-  __ks_iframeContentDocument?: FrameDocument;
-  __ks_iframeContentWindow?: object;
-}
+type FrameElement = Idl.HTMLIFrameElement & {
+  __ks_iframeContentDocument?: Idl.Document | null;
+  __ks_iframeContentWindow?: Idl.HTMLIFrameElement["contentWindow"];
+};
 
-function sourceUrl(frame: FrameElement): string {
+function sourceUrl(frame: Idl.HTMLIFrameElement): string {
   const src = frame.getAttribute("src")?.trim();
   if (!src || frame.getAttribute("srcdoc") !== null || frame.getAttribute("sandbox") !== null) {
     return "";
@@ -28,12 +25,12 @@ function sourceUrl(frame: FrameElement): string {
   }
 }
 
-export function installIframes({ global, core }: BootstrapContext, decodeHtml: DecodeHtml) {
+export function installIframes({ global, core }: BootstrapContext, decodeHtml: typeof decodeHtmlBytes) {
   const document = global.document as { querySelectorAll(selector: string): Iterable<FrameElement> };
   const Parser = global.DOMParser as new () => {
-    parseFromString(html: string, type: "text/html"): FrameDocument;
+    parseFromString(html: string, type: Idl.DOMParserSupportedType): FrameDocument;
   };
-  const LoadEvent = global.Event as typeof Event;
+  const LoadEvent = global.Event as new (type: string) => Idl.Event;
   const frames = Array.from(document.querySelectorAll("iframe[src]"), (element) => ({
     element,
     url: sourceUrl(element),
