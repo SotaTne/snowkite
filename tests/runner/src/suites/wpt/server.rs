@@ -166,13 +166,11 @@ impl WptServer {
 
         // A server already holding a port would answer in place of ours, or make a
         // subserver fail to bind. Either way the run would not measure this server.
-        for (scheme, port) in started_ports() {
-            if accepts_connections(port).await {
-                return Err(format!(
-                    "port {port} ({scheme}) is already in use; stop the process holding it \
-                     (e.g. another `wpt serve`) and retry"
-                ));
-            }
+        if let Some((scheme, port)) = first_port_in_use(&mut LocalPorts).await {
+            return Err(format!(
+                "port {port} ({scheme}) is already in use; stop the process holding it \
+                 (e.g. another `wpt serve`) and retry"
+            ));
         }
 
         xfs::ensure_dir(work_dir)?;
@@ -213,44 +211,16 @@ impl WptServer {
             ReqwestTransport::new().map_err(|e| format!("failed to build HTTP client: {e}"))?;
         let probe_url = Url::parse(&format!("{}/resources/testharness.js", self.base_url))
             .map_err(|e| format!("invalid probe URL: {e}"))?;
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
-
-        loop {
-            if let Some(child) = self.child.as_mut() {
-                if let Ok(Some(status)) = child.try_wait() {
-                    return Err(format!(
-                        "`python3 wpt serve` exited during startup ({status})"
-                    ));
-                }
-            }
-
-            let mut waiting_for = None;
-            for (scheme, port) in started_ports() {
-                if !accepts_connections(port).await {
-                    waiting_for = Some(format!("{scheme} on port {port}"));
-                    break;
-                }
-            }
-            if waiting_for.is_none() {
-                let harness_served = transport
-                    .send(HttpRequest::get(probe_url.clone(), None))
-                    .await
-                    .is_ok_and(|resp| resp.status.is_success());
-                if harness_served {
-                    return Ok(());
-                }
-                waiting_for = Some(probe_url.to_string());
-            }
-
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "`python3 wpt serve` was not ready within {}s (still waiting for {})",
-                    STARTUP_TIMEOUT.as_secs(),
-                    waiting_for.unwrap_or_default()
-                ));
-            }
-            sleep(POLL_INTERVAL).await;
-        }
+        let Some(child) = self.child.as_mut() else {
+            return Ok(());
+        };
+        let mut probe = LiveStartup {
+            child,
+            transport,
+            probe_url,
+            deadline: Instant::now() + STARTUP_TIMEOUT,
+        };
+        wait_until_ready(&mut probe).await
     }
 
     pub fn base_url(&self) -> &str {
@@ -302,6 +272,109 @@ impl WptServer {
         }
         let _ = child.kill().await;
         let _ = child.wait().await;
+    }
+}
+
+/// Accepting connections on a port, as the startup checks see it.
+trait PortProbe {
+    async fn accepts(&mut self, port: u16) -> bool;
+}
+
+/// The real ports on `localhost`.
+struct LocalPorts;
+
+impl PortProbe for LocalPorts {
+    async fn accepts(&mut self, port: u16) -> bool {
+        accepts_connections(port).await
+    }
+}
+
+/// The first started port something already listens on.
+async fn first_port_in_use(ports: &mut impl PortProbe) -> Option<(&'static str, u16)> {
+    for (scheme, port) in started_ports() {
+        if ports.accepts(port).await {
+            return Some((scheme, port));
+        }
+    }
+    None
+}
+
+/// The first started port nothing listens on.
+async fn first_port_down(ports: &mut impl PortProbe) -> Option<(&'static str, u16)> {
+    for (scheme, port) in started_ports() {
+        if !ports.accepts(port).await {
+            return Some((scheme, port));
+        }
+    }
+    None
+}
+
+/// What the startup loop observes in one poll: whether `wpt serve` has exited, which
+/// ports accept connections, whether the harness is served, and whether the deadline
+/// has passed. The loop keeps nothing between polls, so a test that scripts these
+/// observations covers every order in which the real events can happen.
+trait StartupProbe: PortProbe {
+    fn exited(&mut self) -> Option<String>;
+    async fn harness_served(&mut self) -> bool;
+    fn timed_out(&self) -> bool;
+    async fn pause(&mut self);
+}
+
+/// Each poll checks, in order: exit, every started port, the harness, the deadline.
+async fn wait_until_ready(probe: &mut impl StartupProbe) -> Result<(), String> {
+    loop {
+        if let Some(status) = probe.exited() {
+            return Err(format!(
+                "`python3 wpt serve` exited during startup ({status})"
+            ));
+        }
+        let waiting_for = match first_port_down(probe).await {
+            Some((scheme, port)) => format!("{scheme} on port {port}"),
+            None if probe.harness_served().await => return Ok(()),
+            None => "/resources/testharness.js".to_string(),
+        };
+        if probe.timed_out() {
+            return Err(format!(
+                "`python3 wpt serve` was not ready within {}s (still waiting for {waiting_for})",
+                STARTUP_TIMEOUT.as_secs()
+            ));
+        }
+        probe.pause().await;
+    }
+}
+
+/// [`StartupProbe`] over the launched `wpt serve`.
+struct LiveStartup<'a> {
+    child: &'a mut Child,
+    transport: ReqwestTransport,
+    probe_url: Url,
+    deadline: Instant,
+}
+
+impl PortProbe for LiveStartup<'_> {
+    async fn accepts(&mut self, port: u16) -> bool {
+        accepts_connections(port).await
+    }
+}
+
+impl StartupProbe for LiveStartup<'_> {
+    fn exited(&mut self) -> Option<String> {
+        self.child.try_wait().ok().flatten().map(|s| s.to_string())
+    }
+
+    async fn harness_served(&mut self) -> bool {
+        self.transport
+            .send(HttpRequest::get(self.probe_url.clone(), None))
+            .await
+            .is_ok_and(|resp| resp.status.is_success())
+    }
+
+    fn timed_out(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    async fn pause(&mut self) {
+        sleep(POLL_INTERVAL).await;
     }
 }
 
@@ -359,6 +432,200 @@ mod tests {
         assert_eq!(log_tail("a\nb\nc\n", 2), "b\nc");
         assert_eq!(log_tail("a\nb", 5), "a\nb");
         assert_eq!(log_tail("", 3), "");
+    }
+
+    /// One poll as `wait_until_ready` sees it.
+    #[derive(Clone, Copy)]
+    struct Poll {
+        exited: bool,
+        /// The started port that does not accept connections, if any.
+        down: Option<u16>,
+        harness: bool,
+        late: bool,
+    }
+
+    const UP: Poll = Poll {
+        exited: false,
+        down: None,
+        harness: true,
+        late: false,
+    };
+    const FIRST_PORT: u16 = 8000;
+    const LAST_PORT: u16 = 8447;
+
+    /// Replays one [`Poll`] per iteration and counts what the loop asked for.
+    struct Scripted {
+        polls: Vec<Poll>,
+        at: usize,
+        port_checks: usize,
+        harness_checks: usize,
+    }
+
+    impl Scripted {
+        fn new(polls: &[Poll]) -> Self {
+            Self {
+                polls: polls.to_vec(),
+                at: 0,
+                port_checks: 0,
+                harness_checks: 0,
+            }
+        }
+        fn poll(&self) -> Poll {
+            self.polls[self.at]
+        }
+    }
+
+    impl PortProbe for Scripted {
+        async fn accepts(&mut self, port: u16) -> bool {
+            self.port_checks += 1;
+            self.poll().down != Some(port)
+        }
+    }
+
+    impl StartupProbe for Scripted {
+        fn exited(&mut self) -> Option<String> {
+            self.poll().exited.then(|| "exit status: 1".to_string())
+        }
+        async fn harness_served(&mut self) -> bool {
+            self.harness_checks += 1;
+            self.poll().harness
+        }
+        fn timed_out(&self) -> bool {
+            self.poll().late
+        }
+        async fn pause(&mut self) {
+            self.at += 1;
+            assert!(
+                self.at < self.polls.len(),
+                "the loop polled past the script"
+            );
+        }
+    }
+
+    /// Every distinct poll the startup loop can observe (enumerated from a model of
+    /// the subserver, harness, exit and deadline events), with the decision it must
+    /// take. A poll that must retry is followed by a ready poll.
+    #[tokio::test]
+    async fn wait_until_ready_decides_every_observable_poll() {
+        let down = |port| Poll {
+            down: Some(port),
+            harness: false,
+            ..UP
+        };
+        let late = |poll: Poll| Poll { late: true, ..poll };
+        let no_harness = Poll {
+            harness: false,
+            ..UP
+        };
+        let cases: [(&str, Poll, Result<usize, &str>); 8] = [
+            (
+                "exited",
+                Poll { exited: true, ..UP },
+                Err("exited during startup (exit status: 1)"),
+            ),
+            ("first port down, in time", down(FIRST_PORT), Ok(1)),
+            (
+                "first port down, late",
+                late(down(FIRST_PORT)),
+                Err("still waiting for http on port 8000"),
+            ),
+            ("last port down, in time", down(LAST_PORT), Ok(1)),
+            (
+                "last port down, late",
+                late(down(LAST_PORT)),
+                Err("still waiting for wss on port 8447"),
+            ),
+            ("all up", UP, Ok(0)),
+            ("harness not served, in time", no_harness, Ok(1)),
+            (
+                "harness not served, late",
+                late(no_harness),
+                Err("still waiting for /resources/testharness.js"),
+            ),
+        ];
+        for (name, poll, expected) in cases {
+            let mut probe = Scripted::new(&[poll, UP]);
+            let result = wait_until_ready(&mut probe).await;
+            match expected {
+                Ok(polls) => {
+                    assert_eq!(result, Ok(()), "{name}");
+                    assert_eq!(probe.at, polls, "{name}: polls before ready");
+                }
+                Err(needle) => {
+                    let err = result.expect_err(name);
+                    assert!(err.contains(needle), "{name}: {err}");
+                    assert_eq!(probe.at, 0, "{name}: an error must end the first poll");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_until_ready_checks_nothing_else_once_exited() {
+        let mut probe = Scripted::new(&[Poll { exited: true, ..UP }]);
+        assert!(wait_until_ready(&mut probe).await.is_err());
+        assert_eq!((probe.port_checks, probe.harness_checks), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn wait_until_ready_probes_the_harness_only_once_every_port_is_up() {
+        let down = Poll {
+            down: Some(LAST_PORT),
+            ..UP
+        };
+        let mut probe = Scripted::new(&[down, down, UP]);
+        assert_eq!(wait_until_ready(&mut probe).await, Ok(()));
+        assert_eq!(probe.at, 2);
+        assert_eq!(probe.harness_checks, 1);
+    }
+
+    #[tokio::test]
+    async fn wait_until_ready_keeps_no_state_between_polls() {
+        // A subserver that listened and then went away must be waited for again.
+        let mut probe = Scripted::new(&[
+            Poll {
+                harness: false,
+                ..UP
+            },
+            Poll {
+                down: Some(FIRST_PORT),
+                late: true,
+                ..UP
+            },
+        ]);
+        let err = wait_until_ready(&mut probe).await.unwrap_err();
+        assert!(err.contains("http on port 8000"), "{err}");
+    }
+
+    /// Ports that accept connections, for the pre-start and health checks.
+    struct Listening(&'static [u16]);
+
+    impl PortProbe for Listening {
+        async fn accepts(&mut self, port: u16) -> bool {
+            self.0.contains(&port)
+        }
+    }
+
+    #[tokio::test]
+    async fn first_port_in_use_names_the_scheme_holding_it() {
+        assert_eq!(first_port_in_use(&mut Listening(&[])).await, None);
+        assert_eq!(
+            first_port_in_use(&mut Listening(&[8443, 9000])).await,
+            Some(("https", 8443))
+        );
+        // Ports of schemes that are not started do not block a run.
+        assert_eq!(first_port_in_use(&mut Listening(&[9000, 8053])).await, None);
+    }
+
+    #[tokio::test]
+    async fn first_port_down_names_the_first_scheme_not_listening() {
+        let all: Vec<u16> = started_ports().map(|(_, port)| port).collect();
+        let all: &'static [u16] = all.leak();
+        assert_eq!(first_port_down(&mut Listening(all)).await, None);
+        assert_eq!(
+            first_port_down(&mut Listening(&all[..all.len() - 1])).await,
+            Some(("wss", 8447))
+        );
     }
 
     #[tokio::test]
