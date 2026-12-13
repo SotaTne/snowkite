@@ -14,6 +14,7 @@ pub mod cookies;
 mod error;
 pub mod event_loop;
 mod fetch;
+mod frame_policy;
 mod host;
 mod page;
 mod page_thread;

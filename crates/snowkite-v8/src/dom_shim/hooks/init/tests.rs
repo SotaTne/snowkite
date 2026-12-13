@@ -69,7 +69,8 @@ fn detaches_init_hooks_before_use_and_checks_the_returned_page_hooks() {
             initializePage() {
                 return {
                     drainCookieWrites() {}, setCookieString() {}, drainStorageOps() {},
-                    drainLifecycleEvents() {}, invokeTimer: null, resolveFetch() {},
+                    drainLifecycleEvents() {}, staticIframeUrls() {}, installIframeContent() {},
+                    invokeTimer: null, resolveFetch() {},
                     rejectFetch() {},
                 };
             },

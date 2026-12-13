@@ -18,6 +18,8 @@ export interface PageHooks {
   setCookieString: (s: string) => void;
   drainStorageOps: () => StorageOpTuple[];
   drainLifecycleEvents: () => string[];
+  staticIframeUrls: () => string[];
+  installIframeContent: (index: number, url: string, contentType: string, bytes: Uint8Array) => void;
   invokeTimer: InvokeTimerHook;
   resolveFetch: ResolveFetchHook;
   rejectFetch: RejectFetchHook;

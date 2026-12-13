@@ -1,3 +1,4 @@
+import type { decodeHtmlBytes as upstreamDecodeHtml } from "@kitesurf/dom-shim/html-encoding.ts";
 // Declarative per-isolate bootstrap wiring: connects Kitesurf's `dom-shim` and
 // Snowkite's Web API extensions to the private Rust `core` / `hooks` channel.
 
@@ -10,6 +11,7 @@ import {
   type InitialPageState,
 } from "./globals.ts";
 import type { InitHooks, PageHooks } from "./hooks.ts";
+import { installIframes } from "./iframes.ts";
 import { installMatchMedia } from "./match-media.ts";
 import { configureTextDecoder, installTextDecoder, type TextDecoderHost } from "./text-decoder.ts";
 import { installTimers } from "./timers.ts";
@@ -52,7 +54,7 @@ function installDomShimGlobals(global: Record<string, unknown>, bag: DomShimBag)
 
 export function createInitHooks(
   buildDom: BuildDom,
-  decodeHtmlBytes: (bytes: Uint8Array, contentType: string) => { html: string; charset: string },
+  decodeHtmlBytes: typeof upstreamDecodeHtml,
 ): InitHooks {
   function decodeHtml(core: TextDecoderHost, bytes: Uint8Array, contentType: string) {
     configureTextDecoder(core);
@@ -79,6 +81,7 @@ export function createInitHooks(
       setCookieString: bag.setCookieString,
       ...installWebStorage(ctx),
       ...installDocumentWrite(ctx),
+      ...installIframes(ctx, decodeHtmlBytes),
       ...installTimers(ctx),
       ...fetchHooks,
     };

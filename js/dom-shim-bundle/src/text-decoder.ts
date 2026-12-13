@@ -34,7 +34,7 @@ class TextDecoder implements WorkerdTextDecoder {
   }
 
   get encoding(): string {
-    return this.#encoding;
+    return this.#encoding.toLowerCase();
   }
 
   get fatal(): boolean {

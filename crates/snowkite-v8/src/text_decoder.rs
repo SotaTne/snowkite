@@ -10,8 +10,7 @@ pub(crate) enum DecodeError {
 }
 
 pub(crate) fn encoding_name(label: &str) -> Option<String> {
-    Encoding::for_label_no_replacement(label.as_bytes())
-        .map(|encoding| encoding.name().to_ascii_lowercase())
+    Encoding::for_label_no_replacement(label.as_bytes()).map(|encoding| encoding.name().to_owned())
 }
 
 pub(crate) type TextDecoderStreams = HashMap<u32, Decoder>;

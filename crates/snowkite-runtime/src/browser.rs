@@ -3,10 +3,11 @@
 
 use snowkite_io::{HttpRequest, HttpResponse, HttpTransport};
 use snowkite_state::{CookieStore, StateProvider};
-use url::Url;
+use url::{Origin, Url};
 
 use crate::cookies::{apply_set_cookie_header, cookie_header_for_url};
 use crate::error::{RuntimeError, RuntimeResult};
+use crate::frame_policy::has_embedding_restriction;
 use crate::page::Page;
 use crate::scripts::{order_for_execution, scan_classic_scripts, ScriptSource};
 
@@ -64,16 +65,11 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
     ) -> RuntimeResult<Page> {
         let target = Url::parse(url)?;
         let walk = walk_redirects(target, self.state.cookies_mut(), &self.transport).await?;
-        let content_type = walk
-            .response
-            .headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-            .map_or("", |(_, value)| value.as_str());
+        let content_type = walk.response.content_type().unwrap_or_default().to_owned();
         let (page, html) = Page::init_with_html_bytes(
             walk.final_url,
             walk.response.body,
-            content_type,
+            &content_type,
             &self.state,
         )?;
         self.run_scripts(page, &html, init_script).await
@@ -118,19 +114,77 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
             }
         }
 
+        self.load_static_iframes(&mut page).await?;
         page.sync_state(&mut self.state)?;
         Ok(page)
     }
+
+    async fn load_static_iframes(&mut self, page: &mut Page) -> RuntimeResult<()> {
+        let sources = page.static_iframe_urls()?;
+        if sources.iter().all(String::is_empty) {
+            return Ok(());
+        }
+        page.sync_state(&mut self.state)?;
+        let origin = page.url().origin();
+        for (index, source) in (0u32..).zip(sources) {
+            let Ok(url) = Url::parse(&source) else {
+                continue;
+            };
+            let Ok(walk) = walk_redirects_with_origin(
+                url,
+                self.state.cookies_mut(),
+                &self.transport,
+                Some(&origin),
+            )
+            .await
+            else {
+                continue;
+            };
+            if !walk.response.is_success()
+                || !is_html_document(&walk.response)
+                || has_embedding_restriction(&walk.response)
+            {
+                continue;
+            }
+            page.install_iframe_content(
+                index,
+                walk.final_url.into(),
+                walk.response.content_type().unwrap_or_default().to_owned(),
+                walk.response.body,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn is_html_document(response: &HttpResponse) -> bool {
+    response
+        .mime_type()
+        .is_none_or(|mime| mime.eq_ignore_ascii_case("text/html"))
 }
 
 /// Follow HTTP redirects (`301/302/303/307/308`) up to [`MAX_REDIRECT_HOPS`],
 /// attaching `Cookie` headers and recording `Set-Cookie` headers on every hop.
 pub(crate) async fn walk_redirects<T: HttpTransport>(
-    mut current: Url,
+    current: Url,
     cookies: &mut dyn CookieStore,
     transport: &T,
 ) -> RuntimeResult<WalkResult> {
+    walk_redirects_with_origin(current, cookies, transport, None).await
+}
+
+async fn walk_redirects_with_origin<T: HttpTransport>(
+    mut current: Url,
+    cookies: &mut dyn CookieStore,
+    transport: &T,
+    origin: Option<&Origin>,
+) -> RuntimeResult<WalkResult> {
     for hops in 0..=MAX_REDIRECT_HOPS {
+        if origin.is_some_and(|origin| {
+            !matches!(current.scheme(), "http" | "https") || current.origin() != *origin
+        }) {
+            return Err(RuntimeError::InvalidUrl(current.into()));
+        }
         let cookie_hdr = cookie_header_for_url(cookies, &current)?;
         let resp = transport
             .send(HttpRequest::get(current.clone(), cookie_hdr))
@@ -264,6 +318,69 @@ mod tests {
                 expected,
             );
         }
+    }
+
+    #[tokio::test]
+    async fn browser_loads_static_iframe_content_before_returning_the_page() {
+        let transport = SyncMockTransport(|req: HttpRequest| {
+            let response = match req.url.as_str() {
+                "https://example.test/" => text_response(
+                    StatusCode::OK,
+                    None,
+                    vec![],
+                    r#"<iframe id="child" src="/redirect"></iframe>
+                       <iframe src="https://other.test/" sandbox></iframe>
+                       <iframe src="/cross-origin"></iframe>
+                       <iframe src="/blocked"></iframe>
+                       <script>
+                       document.getElementById("child").addEventListener("load", (event) => {
+                         globalThis.childLoaded = event.target.contentDocument.body.textContent;
+                       });
+                       </script>"#,
+                ),
+                "https://example.test/redirect" => {
+                    text_response(StatusCode::FOUND, Some("/child"), vec![], "")
+                }
+                "https://example.test/cross-origin" => {
+                    text_response(StatusCode::FOUND, Some("https://other.test/"), vec![], "")
+                }
+                "https://example.test/blocked" => {
+                    let mut response =
+                        text_response(StatusCode::OK, None, vec![], "<p>Blocked</p>");
+                    response
+                        .headers
+                        .push(("X-Frame-Options".into(), "DENY".into()));
+                    response
+                }
+                "https://example.test/child" => {
+                    let mut response = text_response(StatusCode::OK, None, vec![], "");
+                    response
+                        .headers
+                        .push(("Content-Type".into(), "text/html; charset=shift_jis".into()));
+                    response.body = b"<p>\x82\xa0</p>".to_vec();
+                    response
+                }
+                other => panic!("unexpected iframe request: {other}"),
+            };
+            Ok(response)
+        });
+        let mut browser = Browser::new(MemoryStateProvider::new(), transport);
+        let mut page = browser.goto("https://example.test/").await.unwrap();
+        assert_eq!(
+            page.eval_to_string(
+                r#"
+                const frames = document.querySelectorAll("iframe");
+                [
+                  globalThis.childLoaded,
+                  frames[0].contentDocument.characterSet,
+                  frames[0].contentWindow.location.href,
+                  ...Array.from(frames).slice(1).map(frame => frame.contentDocument === null),
+                ].join("|")
+                "#,
+            )
+            .unwrap(),
+            "あ|Shift_JIS|https://example.test/child|true|true|true",
+        );
     }
 
     #[tokio::test]

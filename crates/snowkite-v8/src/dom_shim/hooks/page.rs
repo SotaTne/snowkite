@@ -35,6 +35,18 @@ declare_hooks! {
             &mut self,
         ) -> Result<Vec<PageLifecycleEvent>, EvalError> as "drainLifecycleEvents";
 
+        /// Return the URLs of static iframe owners in document order.
+        pub fn static_iframe_urls(&mut self) -> Result<Vec<String>, EvalError> as "staticIframeUrls";
+
+        /// Install the fetched document for a static iframe owner.
+        pub fn install_iframe_content(
+            &mut self,
+            index: u32,
+            url: &str,
+            content_type: &str,
+            body: Vec<u8>,
+        ) -> Result<(), EvalError> as "installIframeContent";
+
         /// Invoke a scheduled timer callback by ID and flush V8 microtasks.
         pub fn invoke_timer(
             &mut self,
