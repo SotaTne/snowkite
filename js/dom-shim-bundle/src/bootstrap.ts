@@ -10,6 +10,7 @@ import {
   type InitialPageState,
 } from "./globals.ts";
 import type { InitHooks, PageHooks } from "./hooks.ts";
+import { installIframes } from "./iframes.ts";
 import { installMatchMedia } from "./match-media.ts";
 import { configureTextDecoder, installTextDecoder, type TextDecoderHost } from "./text-decoder.ts";
 import { installTimers } from "./timers.ts";
@@ -79,6 +80,7 @@ export function createInitHooks(
       setCookieString: bag.setCookieString,
       ...installWebStorage(ctx),
       ...installDocumentWrite(ctx),
+      ...installIframes(ctx, decodeHtmlBytes),
       ...installTimers(ctx),
       ...fetchHooks,
     };

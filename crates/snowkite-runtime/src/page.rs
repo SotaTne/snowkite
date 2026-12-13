@@ -297,6 +297,25 @@ impl Page {
             .call(move |core| Ok(core.runtime.eval_to_string(&source)?))
     }
 
+    pub(crate) fn static_iframe_urls(&self) -> RuntimeResult<Vec<String>> {
+        self.thread
+            .call(|core| Ok(core.hooks().static_iframe_urls()?))
+    }
+
+    pub(crate) fn install_iframe_content(
+        &self,
+        index: u32,
+        url: String,
+        content_type: String,
+        body: Vec<u8>,
+    ) -> RuntimeResult<()> {
+        self.thread.call(move |core| {
+            Ok(core
+                .hooks()
+                .install_iframe_content(index, &url, &content_type, body)?)
+        })
+    }
+
     pub fn take_unhandled_rejections(&self) -> Vec<String> {
         self.thread
             .call(|core| core.runtime.take_unhandled_rejections())

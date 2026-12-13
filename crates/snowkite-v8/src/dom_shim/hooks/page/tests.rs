@@ -7,7 +7,10 @@ use crate::{DomHandle, JsRuntime};
 
 fn new_runtime() -> JsRuntime {
     let state = InitialPageState::for_url("https://example.test/");
-    let dom = DomHandle::new("<p>Ready</p>", &state.page_url);
+    let dom = DomHandle::new(
+        "<p>Ready</p><iframe id='frame' src='child.html'></iframe>",
+        &state.page_url,
+    );
     JsRuntime::with_dom_shim(dom, &state, test_host()).unwrap()
 }
 
@@ -60,6 +63,36 @@ test_hooks! {
                 PageLifecycleEvent::Load
             ]
         );
+    }
+
+    fn static_iframe_urls(runtime: &mut JsRuntime) {
+        let urls = runtime.hooks().unwrap().static_iframe_urls().unwrap();
+        assert_eq!(urls, ["https://example.test/child.html"]);
+        runtime
+            .eval_to_string("document.getElementById('frame').remove()")
+            .unwrap();
+        assert_eq!(runtime.hooks().unwrap().static_iframe_urls().unwrap(), [""]);
+    }
+
+    fn install_iframe_content(runtime: &mut JsRuntime) {
+        runtime
+            .eval_to_string(
+                "const frame = document.getElementById('frame'); \
+                 frame.addEventListener('load', () => { globalThis.result = \
+                    frame.contentDocument.body.textContent + '|' + frame.contentDocument.characterSet; });",
+            )
+            .unwrap();
+        runtime
+            .hooks()
+            .unwrap()
+            .install_iframe_content(
+                0,
+                "https://example.test/child.html",
+                "text/html; charset=shift_jis",
+                b"<body>\x82\xa0</body>".to_vec(),
+            )
+            .unwrap();
+        assert_eq!(runtime.eval_to_string("result").unwrap(), "あ|Shift_JIS");
     }
 
     fn invoke_timer(runtime: &mut JsRuntime) {
