@@ -84,6 +84,20 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    /// First Content-Type header, including parameters such as charset.
+    pub fn content_type(&self) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Non-empty media type without parameters, preserving the original case.
+    pub fn mime_type(&self) -> Option<&str> {
+        let mime = self.content_type()?.split(';').next()?.trim();
+        (!mime.is_empty()).then_some(mime)
+    }
+
     /// Returns `true` for 2xx HTTP status codes.
     pub fn is_success(&self) -> bool {
         self.status.is_success()
@@ -124,6 +138,30 @@ pub trait HttpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mime_type_preserves_the_first_content_type_for_decoding() {
+        let mut response = HttpResponse {
+            status: StatusCode::OK,
+            headers: vec![],
+            set_cookies: vec![],
+            location: None,
+            body: vec![],
+        };
+        assert_eq!(response.content_type(), None);
+        assert_eq!(response.mime_type(), None);
+
+        let raw = " Text/HTML ; charset=Shift_JIS";
+        response.headers = vec![
+            ("Content-Type".into(), raw.into()),
+            ("content-type".into(), "text/plain".into()),
+        ];
+        assert_eq!(response.content_type(), Some(raw));
+        assert_eq!(response.mime_type(), Some("Text/HTML"));
+
+        response.headers[0].1 = " ; charset=UTF-8".into();
+        assert_eq!(response.mime_type(), None);
+    }
 
     #[test]
     fn response_status_helpers_classify_success_and_redirects() {

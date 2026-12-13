@@ -7,6 +7,7 @@ use url::{Origin, Url};
 
 use crate::cookies::{apply_set_cookie_header, cookie_header_for_url};
 use crate::error::{RuntimeError, RuntimeResult};
+use crate::frame_policy::has_embedding_restriction;
 use crate::page::Page;
 use crate::scripts::{order_for_execution, scan_classic_scripts, ScriptSource};
 
@@ -64,7 +65,7 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
     ) -> RuntimeResult<Page> {
         let target = Url::parse(url)?;
         let walk = walk_redirects(target, self.state.cookies_mut(), &self.transport).await?;
-        let content_type = content_type(&walk.response).to_owned();
+        let content_type = walk.response.content_type().unwrap_or_default().to_owned();
         let (page, html) = Page::init_with_html_bytes(
             walk.final_url,
             walk.response.body,
@@ -139,10 +140,8 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
             else {
                 continue;
             };
-            let content_type = content_type(&walk.response).to_owned();
-            let mime = content_type.split(';').next().unwrap_or("").trim();
             if !walk.response.is_success()
-                || (!mime.is_empty() && !mime.eq_ignore_ascii_case("text/html"))
+                || !is_html_document(&walk.response)
                 || has_embedding_restriction(&walk.response)
             {
                 continue;
@@ -150,7 +149,7 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
             page.install_iframe_content(
                 index,
                 walk.final_url.into(),
-                content_type,
+                walk.response.content_type().unwrap_or_default().to_owned(),
                 walk.response.body,
             )?;
         }
@@ -158,32 +157,10 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
     }
 }
 
-fn content_type(response: &HttpResponse) -> &str {
+fn is_html_document(response: &HttpResponse) -> bool {
     response
-        .headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        .map_or("", |(_, value)| value.as_str())
-}
-
-fn has_embedding_restriction(response: &HttpResponse) -> bool {
-    // Leave policy-bearing child documents unexposed until the frame policy
-    // evaluator is wired in. SAMEORIGIN is satisfied by the redirect walk.
-    response.headers.iter().any(|(name, value)| {
-        if name.eq_ignore_ascii_case("x-frame-options") {
-            return !value.trim().eq_ignore_ascii_case("sameorigin");
-        }
-        name.eq_ignore_ascii_case("content-security-policy")
-            && value.split([';', ',']).any(|directive| {
-                directive
-                    .split_ascii_whitespace()
-                    .next()
-                    .is_some_and(|name| {
-                        name.eq_ignore_ascii_case("frame-ancestors")
-                            || name.eq_ignore_ascii_case("sandbox")
-                    })
-            })
-    })
+        .mime_type()
+        .is_none_or(|mime| mime.eq_ignore_ascii_case("text/html"))
 }
 
 /// Follow HTTP redirects (`301/302/303/307/308`) up to [`MAX_REDIRECT_HOPS`],
