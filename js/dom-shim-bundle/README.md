@@ -2,15 +2,14 @@
 
 Kitesurf の DOM shim と Snowkite の Web API 実装を、V8 の起動スナップショット用にバンドルします。
 
-## Web API の型
+## 型定義
 
-公開 API には、Kitesurf が参照している型を再利用します。たとえば Snowkite の
-`TextDecoder` は、Kitesurf と同じ `@cloudflare/workers-types` の型を
-`implements` し、公開 API の整合性を型チェックで確認します。
+Kitesurf が提供または参照している型を優先して再利用します。
+主な参照先は [tsconfig.json](./tsconfig.json) で確認できます。
 
-DOM の型は Kitesurf の `idl/types.generated.ts` を使います。
-iframe の子文書を保持するフィールドなど、Web IDL に含まれない内部情報が
-必要な場合は、既存の型にその部分だけを追加します。
+- DOM の型は `@kitesurf/dom-shim/*`
+- RPC の型は `@kitesurf/jsrpc-types/*`
+- workerd の Web API の型は `@cloudflare/workers-types`
 
-Rust と TypeScript をつなぐ内部コールバックなど、Snowkite 固有の契約は
-このパッケージで定義します。
+必要に応じて既存の型を拡張します。
+Snowkite 固有の契約はこのパッケージで定義します。
