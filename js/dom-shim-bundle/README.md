@@ -11,5 +11,9 @@ Kitesurf が提供または参照している型を優先して再利用しま�
 - RPC の型は `@kitesurf/jsrpc-types/*`
 - workerd の Web API の型は `@cloudflare/workers-types`
 
-必要に応じて既存の型を拡張します。
+上流の実装クラスの型を直接使うと、内部フィールドの変更による不整合も
+型チェックで検出できます。`import type` でも Snowkite が持たない Wasm 用の
+型定義まで必要になる場合は、生成済みの Web IDL 型に必要なフィールドだけを補います。
+補った部分は上流の型と照合されないため、Kitesurf の更新時に確認します。
+
 Snowkite 固有の契約はこのパッケージで定義します。
