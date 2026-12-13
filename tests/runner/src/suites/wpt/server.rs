@@ -31,6 +31,10 @@ const HOST: &str = "localhost";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long the harness may take to arrive. A frozen subserver still accepts
+/// connections (the kernel queues them), so only an answer shows it serves.
+const HTTP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const HARNESS_PATH: &str = "/resources/testharness.js";
 /// How long `wpt serve` gets to stop its subservers after SIGINT.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 /// Lines of `wpt-serve.log` shown when the server fails.
@@ -210,24 +214,21 @@ impl WptServer {
     /// Poll until the harness is served over HTTP and every started subserver accepts
     /// connections, failing early if `wpt serve` exits.
     async fn wait_until_ready(&mut self) -> Result<(), String> {
-        let transport =
-            ReqwestTransport::new().map_err(|e| format!("failed to build HTTP client: {e}"))?;
-        let probe_url = Url::parse(&format!("{}/resources/testharness.js", self.base_url))
-            .map_err(|e| format!("invalid probe URL: {e}"))?;
+        let harness = HarnessProbe::new(&self.base_url)?;
         let Some(child) = self.child.as_mut() else {
             return Ok(());
         };
         let mut probe = LiveStartup {
             child,
-            transport,
-            probe_url,
+            harness,
             deadline: Instant::now() + STARTUP_TIMEOUT,
         };
         wait_until_ready(&mut probe).await
     }
 
-    /// Whether the launched server still serves every subserver. An external server
-    /// is not owned by this runner and always counts as healthy.
+    /// Whether the launched server still serves: its process runs, every started
+    /// subserver accepts connections, and the harness arrives over HTTP. An external
+    /// server is not owned by this runner and always counts as healthy.
     pub async fn health(&mut self) -> Result<(), String> {
         let Some(child) = self.child.as_mut() else {
             return Ok(());
@@ -235,12 +236,19 @@ impl WptServer {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!("`python3 wpt serve` exited ({status})"));
         }
-        match first_port_down(&mut LocalPorts).await {
-            Some((scheme, port)) => Err(format!(
+        if let Some((scheme, port)) = first_port_down(&mut LocalPorts).await {
+            return Err(format!(
                 "{scheme} on port {port} stopped accepting connections"
-            )),
-            None => Ok(()),
+            ));
         }
+        if !HarnessProbe::new(&self.base_url)?.served().await {
+            return Err(format!(
+                "http on port {} did not serve {HARNESS_PATH} within {}s",
+                http_port(),
+                HTTP_PROBE_TIMEOUT.as_secs()
+            ));
+        }
+        Ok(())
     }
 
     pub fn base_url(&self) -> &str {
@@ -352,7 +360,7 @@ async fn wait_until_ready(probe: &mut impl StartupProbe) -> Result<(), String> {
         let waiting_for = match first_port_down(probe).await {
             Some((scheme, port)) => format!("{scheme} on port {port}"),
             None if probe.harness_served().await => return Ok(()),
-            None => "/resources/testharness.js".to_string(),
+            None => HARNESS_PATH.to_string(),
         };
         if probe.timed_out() {
             return Err(format!(
@@ -364,11 +372,39 @@ async fn wait_until_ready(probe: &mut impl StartupProbe) -> Result<(), String> {
     }
 }
 
+/// `GET /resources/testharness.js`, bounded by [`HTTP_PROBE_TIMEOUT`].
+struct HarnessProbe {
+    transport: ReqwestTransport,
+    url: Url,
+    timeout: Duration,
+}
+
+impl HarnessProbe {
+    fn new(base_url: &str) -> Result<Self, String> {
+        Ok(Self {
+            timeout: HTTP_PROBE_TIMEOUT,
+            transport: ReqwestTransport::new()
+                .map_err(|e| format!("failed to build HTTP client: {e}"))?,
+            url: Url::parse(&format!("{base_url}{HARNESS_PATH}"))
+                .map_err(|e| format!("invalid probe URL: {e}"))?,
+        })
+    }
+
+    async fn served(&self) -> bool {
+        let request = self
+            .transport
+            .send(HttpRequest::get(self.url.clone(), None));
+        matches!(
+            timeout(self.timeout, request).await,
+            Ok(Ok(resp)) if resp.status.is_success()
+        )
+    }
+}
+
 /// [`StartupProbe`] over the launched `wpt serve`.
 struct LiveStartup<'a> {
     child: &'a mut Child,
-    transport: ReqwestTransport,
-    probe_url: Url,
+    harness: HarnessProbe,
     deadline: Instant,
 }
 
@@ -384,10 +420,7 @@ impl StartupProbe for LiveStartup<'_> {
     }
 
     async fn harness_served(&mut self) -> bool {
-        self.transport
-            .send(HttpRequest::get(self.probe_url.clone(), None))
-            .await
-            .is_ok_and(|resp| resp.status.is_success())
+        self.harness.served().await
     }
 
     fn timed_out(&self) -> bool {
@@ -616,6 +649,54 @@ mod tests {
         ]);
         let err = wait_until_ready(&mut probe).await.unwrap_err();
         assert!(err.contains("http on port 8000"), "{err}");
+    }
+
+    /// A listener on an ephemeral port that answers each connection with `reply`,
+    /// or never answers when `reply` is `None`, like a frozen subserver.
+    async fn listener(reply: Option<&'static str>) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                if let Some(reply) = reply {
+                    let mut buf = [0u8; 1024];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                }
+                held.push(socket);
+            }
+        });
+        (base, task)
+    }
+
+    #[tokio::test]
+    async fn harness_probe_gives_up_on_a_server_that_never_answers() {
+        let (base, task) = listener(None).await;
+        let mut probe = HarnessProbe::new(&base).unwrap();
+        probe.timeout = Duration::from_millis(200);
+        let served = timeout(Duration::from_secs(5), probe.served())
+            .await
+            .expect("the probe must return within its own timeout");
+        assert!(!served);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn harness_probe_accepts_only_a_successful_answer() {
+        let ok = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+        let missing = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        for (reply, expected) in [(ok, true), (missing, false)] {
+            let (base, task) = listener(Some(reply)).await;
+            assert_eq!(
+                HarnessProbe::new(&base).unwrap().served().await,
+                expected,
+                "{reply}"
+            );
+            task.abort();
+        }
     }
 
     /// Ports that accept connections, for the pre-start and health checks.
