@@ -8,9 +8,12 @@
 
 use std::collections::VecDeque;
 
-/// An outbound HTTP request queued by page scripts via `fetch()`.
+use snowkite_v8::FetchDestination;
+
+/// An outbound HTTP request queued by a page for fetch or iframe navigation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchRequest {
+    pub destination: FetchDestination,
     pub id: u32,
     pub url: String,
     pub method: String,
@@ -39,6 +42,7 @@ impl FetchQueue {
     /// Enqueue a new outbound `fetch()` request and return its non-zero ID.
     pub(crate) fn enqueue(
         &mut self,
+        destination: FetchDestination,
         url: String,
         method: String,
         headers: Vec<(String, String)>,
@@ -50,6 +54,7 @@ impl FetchQueue {
         }
         self.next_id = id;
         self.pending.push_back(FetchRequest {
+            destination,
             id,
             url,
             method,
@@ -80,12 +85,14 @@ mod tests {
         assert!(!q.has_pending());
 
         let id1 = q.enqueue(
+            FetchDestination::Fetch,
             "https://example.com/a".into(),
             "GET".into(),
             vec![("accept".into(), "application/json".into())],
             None,
         );
         let id2 = q.enqueue(
+            FetchDestination::Fetch,
             "https://example.com/b".into(),
             "POST".into(),
             vec![],
@@ -114,7 +121,13 @@ mod tests {
             pending: VecDeque::new(),
         };
         assert_eq!(
-            q.enqueue("https://a.test/".into(), "GET".into(), vec![], None),
+            q.enqueue(
+                FetchDestination::Fetch,
+                "https://a.test/".into(),
+                "GET".into(),
+                vec![],
+                None
+            ),
             1
         );
     }

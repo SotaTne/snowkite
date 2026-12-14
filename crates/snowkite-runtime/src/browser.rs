@@ -7,7 +7,7 @@ use url::{Origin, Url};
 
 use crate::cookies::{apply_set_cookie_header, cookie_header_for_url};
 use crate::error::{RuntimeError, RuntimeResult};
-use crate::frame_policy::has_embedding_restriction;
+use crate::frame_policy;
 use crate::page::Page;
 use crate::scripts::{order_for_execution, scan_classic_scripts, ScriptSource};
 
@@ -140,10 +140,7 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
             else {
                 continue;
             };
-            if !walk.response.is_success()
-                || !is_html_document(&walk.response)
-                || has_embedding_restriction(&walk.response)
-            {
+            if !frame_policy::allows_document(&walk.response) {
                 continue;
             }
             page.install_iframe_content(
@@ -155,12 +152,6 @@ impl<S: StateProvider, T: HttpTransport> Browser<S, T> {
         }
         Ok(())
     }
-}
-
-fn is_html_document(response: &HttpResponse) -> bool {
-    response
-        .mime_type()
-        .is_none_or(|mime| mime.eq_ignore_ascii_case("text/html"))
 }
 
 /// Follow HTTP redirects (`301/302/303/307/308`) up to [`MAX_REDIRECT_HOPS`],
@@ -180,9 +171,7 @@ async fn walk_redirects_with_origin<T: HttpTransport>(
     origin: Option<&Origin>,
 ) -> RuntimeResult<WalkResult> {
     for hops in 0..=MAX_REDIRECT_HOPS {
-        if origin.is_some_and(|origin| {
-            !matches!(current.scheme(), "http" | "https") || current.origin() != *origin
-        }) {
+        if origin.is_some_and(|origin| !frame_policy::allows_url(&current, origin)) {
             return Err(RuntimeError::InvalidUrl(current.into()));
         }
         let cookie_hdr = cookie_header_for_url(cookies, &current)?;

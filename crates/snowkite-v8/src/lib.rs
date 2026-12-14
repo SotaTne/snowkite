@@ -15,7 +15,7 @@ pub use dom_shim::hooks::PageHooks;
 pub use dom_shim::hooks::PageHooks as RuntimeHooks;
 pub use dom_shim::{InitialPageState, JsStorageOp, PageLifecycleEvent};
 pub use error::EvalError;
-pub use host_callbacks::{HostCallbacks, HostCallbacksHandle};
+pub use host_callbacks::{FetchDestination, HostCallbacks, HostCallbacksHandle};
 pub use isolate::JsRuntime;
 pub use kitesurf_core::{DocScanner, DomHandle};
 pub use snapshot::{init_v8, DOM_SHIM_SNAPSHOT};

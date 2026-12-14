@@ -365,7 +365,14 @@ fn cb_enqueue_fetch(
     let method = arg_string(scope, &args, 1);
     let headers = arg_string_pairs(scope, &args, 2);
     let body = arg_opt_bytes(scope, &args, 3);
-    let id = host.borrow_mut().enqueue_fetch(url, method, headers, body);
+    let destination = if args.get(4).is_true() {
+        crate::FetchDestination::Iframe
+    } else {
+        crate::FetchDestination::Fetch
+    };
+    let id = host
+        .borrow_mut()
+        .enqueue_fetch(destination, url, method, headers, body);
     rv.set(v8::Integer::new_from_unsigned(scope, id).into());
 }
 

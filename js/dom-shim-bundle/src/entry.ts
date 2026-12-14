@@ -8,6 +8,7 @@ registerInitHooks(createInitHooks(
   (core, initialPageState) => buildDocument(core as never, {
     pageUrl: initialPageState.pageUrl,
     characterSet: initialPageState.characterSet,
+    encodingName: (label) => core.textEncodingName(label) ?? undefined,
     percentEncodeAfterEncoding: core.percentEncodeAfterEncoding,
     initialCookieString: initialPageState.initialCookieString ?? "",
     getComputedStyleForAuthId: (id, pseudo) =>

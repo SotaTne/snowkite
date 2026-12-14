@@ -8,6 +8,13 @@ use std::rc::Rc;
 
 use crate::value::JsValue;
 
+/// Which response policy applies to a queued HTTP request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FetchDestination {
+    Fetch,
+    Iframe,
+}
+
 /// Receiver for JS -> Rust host requests forwarded by `HostCore` in `bridge.rs`.
 pub trait HostCallbacks {
     fn schedule_timer(&mut self, delay_ms: f64, repeat: bool) -> u32;
@@ -16,6 +23,7 @@ pub trait HostCallbacks {
 
     fn enqueue_fetch(
         &mut self,
+        destination: FetchDestination,
         url: String,
         method: String,
         headers: Vec<(String, String)>,
@@ -41,6 +49,7 @@ impl HostCallbacks for DummyHost {
 
     fn enqueue_fetch(
         &mut self,
+        _destination: FetchDestination,
         _url: String,
         _method: String,
         _headers: Vec<(String, String)>,

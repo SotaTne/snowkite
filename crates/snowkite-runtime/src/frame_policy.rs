@@ -1,6 +1,19 @@
 use snowkite_io::HttpResponse;
+use url::{Origin, Url};
 
-pub(crate) fn has_embedding_restriction(response: &HttpResponse) -> bool {
+pub(crate) fn allows_url(url: &Url, origin: &Origin) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.origin() == *origin
+}
+
+pub(crate) fn allows_document(response: &HttpResponse) -> bool {
+    response.is_success()
+        && response
+            .mime_type()
+            .is_none_or(|mime| mime.eq_ignore_ascii_case("text/html"))
+        && !has_embedding_restriction(response)
+}
+
+fn has_embedding_restriction(response: &HttpResponse) -> bool {
     // Leave policy-bearing child documents unexposed until the frame policy
     // evaluator is wired in. SAMEORIGIN is satisfied by the redirect walk.
     response.headers.iter().any(|(name, value)| {

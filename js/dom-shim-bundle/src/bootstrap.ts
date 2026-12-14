@@ -74,14 +74,14 @@ export function createInitHooks(
     installTextDecoder(ctx);
     installWindowGlobals(ctx);
     installMatchMedia(ctx);
-    const fetchHooks = installFetch(ctx);
+    const { fetchIframe, ...fetchHooks } = installFetch(ctx);
     installXmlHttpRequest(ctx);
     return {
       drainCookieWrites: bag.drainCookieWrites,
       setCookieString: bag.setCookieString,
       ...installWebStorage(ctx),
       ...installDocumentWrite(ctx),
-      ...installIframes(ctx, decodeHtmlBytes),
+      ...installIframes(ctx, decodeHtmlBytes, fetchIframe),
       ...installTimers(ctx),
       ...fetchHooks,
     };
