@@ -1,11 +1,7 @@
 import { EventEmitter } from "node:events";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { bundle } from "./bundle.js";
 import { createBirpc } from "birpc";
-import { parse } from "flatted";
-
-const execute = promisify(execFile);
+import { bundle } from "./bundle.js";
+import { runPage } from "./transport.js";
 
 export function snowkitePool({ binary = "snowkite-test-runner", timeout = 30000 } = {}) {
   return {
@@ -43,7 +39,7 @@ class SnowkiteWorker extends EventEmitter {
     if (!message.__vitest_worker_request__) return this.receive(message);
     switch (message.type) {
       case "start":
-        this.config = message.context.config;
+        this.context = { ...message.context, concurrencyId: message.poolId };
         return this.reply("started");
       case "stop":
         return this.reply("stopped");
@@ -60,21 +56,13 @@ class SnowkiteWorker extends EventEmitter {
 
   async run({ context, type }) {
     for (const spec of context.files) {
-      const source = await bundle(this.config, spec, type, context.providedContext);
-      const result = execute(this.binary, ["vitest"], {
+      const ctx = { ...this.context, ...context, files: [spec] };
+      const source = await bundle(spec.filepath);
+      const events = await runPage(this.binary, source, { type, ctx }, {
         signal: this.controller.signal,
         timeout: this.timeout,
-        maxBuffer: 16 * 1024 * 1024,
       });
-      result.child.stdin.on("error", error => {
-        if (error.code !== "EPIPE") this.emit("error", error);
-      });
-      result.child.stdin.end(source);
-      const { stdout } = await result;
-      const { error, events } = JSON.parse(stdout);
-      if (error) throw new Error(error);
-      for (const event of events) {
-        const [method, ...args] = parse(event);
+      for (const [method, ...args] of events) {
         if (!["onQueued", "onCollected", "onTaskUpdate"].includes(method)) {
           throw new Error("Unexpected Snowkite test event");
         }

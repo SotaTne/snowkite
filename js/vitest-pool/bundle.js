@@ -1,42 +1,34 @@
-import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { rolldown } from "rolldown";
 
-const root = fileURLToPath(new URL(".", import.meta.url));
+const page = fileURLToPath(new URL("./page.js", import.meta.url));
+const controller = fileURLToPath(import.meta.resolve("abort-controller/dist/abort-controller.mjs"));
 
-// Vitest uses AbortController for TestContext.signal. Keep this dependency
-// local to the runner so test code sees only the APIs available in Snowkite.
+// Vitest needs AbortController for TestContext.signal. Only inject it into
+// Vitest's modules so tests see the actual Snowkite globals.
 const runnerSignals = {
   name: "vitest-runner-signals",
-  setup(build) {
-    build.onLoad({ filter: /@vitest[\\/]runner[\\/]dist[\\/].*\.js$/ }, async ({ path }) => ({
-      contents: `import { AbortController } from ${JSON.stringify(
-        fileURLToPath(import.meta.resolve("abort-controller/dist/abort-controller.mjs")),
-      )};\n${await readFile(path, "utf8")}`,
-    }));
+  transform(code, id) {
+    if (/\/vitest\/dist\//.test(id) && code.includes("new AbortController(")) {
+      return `import { AbortController } from ${JSON.stringify(controller)};\n${code}`;
+    }
   },
 };
 
-export async function bundle(config, spec, type, providedContext) {
-  if (config.setupFiles?.length || config.globals || config.coverage?.enabled) {
-    throw new Error("Snowkite does not support setupFiles, globals or coverage");
-  }
-  const state = { config, filepath: spec.filepath, providedContext };
-  // JSON loses the RegExp supplied by vitest -t.
-  const pattern = spec.testNamePattern ?? config.testNamePattern;
-  const filter = pattern instanceof RegExp ? [pattern.source, pattern.flags] : null;
-  const { outputFiles } = await build({
-    stdin: {
-      contents: `import { run } from "./page.js";
-        run(${JSON.stringify({ spec, type, filter })}, () => import(${JSON.stringify(spec.filepath)}));`,
-      resolveDir: root,
-    },
-    banner: { js: `globalThis.__vitest_worker__ = ${JSON.stringify(state)};` },
-    plugins: [runnerSignals],
-    write: false,
-    bundle: true,
-    format: "iife",
+export async function bundle(filepath) {
+  const build = await rolldown({
+    input: page,
     platform: "browser",
+    resolve: { alias: { "snowkite:spec": filepath } },
+    plugins: [runnerSignals],
   });
-  return outputFiles[0].contents;
+  try {
+    const { output } = await build.generate({
+      format: "iife",
+      codeSplitting: false,
+    });
+    return output[0].code;
+  } finally {
+    await build.close();
+  }
 }
