@@ -160,7 +160,7 @@ impl Page {
         let delta_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
         self.thread.call(move |core| {
             let timers = core.host.borrow().timers();
-            let mut hooks = core.runtime.hooks();
+            let mut hooks = core.runtime.task_hooks();
             Ok(crate::timers::advance(
                 &timers,
                 delta_ms,
@@ -185,7 +185,7 @@ impl Page {
     /// Resolve the page's pending `fetch()` promise `id` with `response`.
     pub(crate) fn resolve_fetch(&mut self, id: u32, response: FetchResponse) -> RuntimeResult<()> {
         self.thread.call(move |core| {
-            Ok(core.runtime.hooks().resolve_fetch(
+            Ok(core.runtime.task_hooks().resolve_fetch(
                 id,
                 response.status,
                 &response.status_text,
@@ -200,7 +200,7 @@ impl Page {
     pub(crate) fn reject_fetch(&mut self, id: u32, message: &str) -> RuntimeResult<()> {
         let message = message.to_owned();
         self.thread
-            .call(move |core| Ok(core.runtime.hooks().reject_fetch(id, &message)?))
+            .call(move |core| Ok(core.runtime.task_hooks().reject_fetch(id, &message)?))
     }
 
     /// Drain all `console.*` messages emitted by page scripts in FIFO order.

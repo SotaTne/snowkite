@@ -4,7 +4,7 @@ use crate::bridge;
 use crate::v8_context::V8Context;
 use crate::EvalError;
 
-use super::hooks::{InitHooks, PageHookHandles, PageInitState};
+use super::hooks::{InitHooks, InitializedHooks, PageInitState};
 use super::InitialPageState;
 
 pub(crate) struct DecodedDocument {
@@ -50,7 +50,7 @@ pub(crate) fn initialize_page(
     state: &InitialPageState,
     character_set: &str,
     decoder_core: Option<v8::Global<v8::Object>>,
-) -> Result<PageHookHandles, EvalError> {
+) -> Result<InitializedHooks, EvalError> {
     let core = context.with_context(|scope| match decoder_core {
         Some(core) => {
             let object = v8::Local::new(scope, &core);

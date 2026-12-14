@@ -1,5 +1,5 @@
 //! Page-specific V8 state, kept with the isolate that created its handles.
-use super::hooks::{take_init_hooks, InitHooks, PageHookHandles, PageHooks};
+use super::hooks::{take_init_hooks, InitHooks, InitializedHooks, PageHooks, TaskHooks};
 use super::initialize::{decode_html, initialize_page};
 use super::InitialPageState;
 use crate::bridge::DomRegistryHandle;
@@ -8,7 +8,7 @@ use crate::{DomHandle, EvalError, HostCallbacksHandle, JsRuntime};
 use std::rc::Rc;
 
 pub struct PageBindings {
-    hooks: PageHookHandles,
+    hooks: InitializedHooks,
     dom: Rc<DomHandle>,
 }
 
@@ -73,7 +73,12 @@ impl PageRuntime {
 
     pub fn hooks(&mut self) -> PageHooks<'_> {
         let (context, bindings) = self.bound_context();
-        PageHooks::new(context, &bindings.hooks)
+        PageHooks::new(context, &bindings.hooks.page)
+    }
+
+    pub fn task_hooks(&mut self) -> TaskHooks<'_> {
+        let (context, bindings) = self.bound_context();
+        TaskHooks::new(context, &bindings.hooks.tasks)
     }
 
     pub fn dom(&self) -> &DomHandle {

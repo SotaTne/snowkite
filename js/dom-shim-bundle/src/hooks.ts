@@ -10,7 +10,7 @@ export interface InitHooks {
     bytes: Uint8Array,
     contentType: string,
   ) => { html: string; charset: string };
-  initializePage: (core: HostCore, initialPageState: InitialPageState) => PageHooks;
+  initializePage: (core: HostCore, initialPageState: InitialPageState) => { page: PageHooks; tasks: TaskHooks };
 }
 
 export interface PageHooks {
@@ -20,6 +20,9 @@ export interface PageHooks {
   drainLifecycleEvents: () => string[];
   staticIframeUrls: () => string[];
   installIframeContent: (index: number, url: string, contentType: string, bytes: Uint8Array) => void;
+}
+
+export interface TaskHooks {
   invokeTimer: InvokeTimerHook;
   resolveFetch: ResolveFetchHook;
   rejectFetch: RejectFetchHook;

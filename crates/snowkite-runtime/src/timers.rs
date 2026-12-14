@@ -302,7 +302,7 @@ mod tests {
 
         assert_eq!(host.borrow().next_timer_delay_ms(), Some(0));
         let timers = host.borrow().timers();
-        let mut hooks = rt.hooks();
+        let mut hooks = rt.task_hooks();
         let fired = advance(&timers, 50, 100, |due| {
             hooks.invoke_timer(due.id, due.keep_callback)
         })

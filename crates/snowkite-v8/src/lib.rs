@@ -11,8 +11,8 @@ mod text_decoder;
 mod v8_context;
 mod value;
 
-pub use dom_shim::hooks::PageHooks;
 pub use dom_shim::hooks::PageHooks as RuntimeHooks;
+pub use dom_shim::hooks::{PageHooks, TaskHooks};
 pub use dom_shim::runtime::PageRuntime;
 pub use dom_shim::{InitialPageState, JsStorageOp, PageLifecycleEvent};
 pub use error::EvalError;
