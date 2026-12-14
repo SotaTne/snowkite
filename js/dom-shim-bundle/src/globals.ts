@@ -30,6 +30,7 @@ export interface HostCore {
     method: string,
     headers: ReadonlyArray<readonly [string, string]>,
     body: string | Uint8Array | null,
+    iframe: boolean,
   ) => number;
   consoleCall?: (kind: string, ...args: unknown[]) => void;
   matchMedia?: (query: string) => boolean;

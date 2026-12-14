@@ -10,12 +10,14 @@ use futures_util::future::{select, Either};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use snowkite_io::{Clock, HttpError, HttpRequest, HttpResponse, HttpTransport, StatusCode};
 use snowkite_state::StateProvider;
+use snowkite_v8::FetchDestination;
 use url::Url;
 
 use crate::browser::{Browser, MAX_REDIRECT_HOPS};
 use crate::cookies::{apply_set_cookie_header, cookie_header_for_url};
 use crate::error::RuntimeResult;
 use crate::fetch::{FetchRequest, FetchResponse};
+use crate::frame_policy;
 use crate::page::Page;
 
 const DEFAULT_MAX_TURNS: usize = 10_000;
@@ -125,6 +127,7 @@ impl LoopCounters {
 }
 
 struct InFlightState {
+    destination: FetchDestination,
     id: u32,
     url: Url,
     method: String,
@@ -325,15 +328,22 @@ where
 }
 
 fn push_hop<'a, S, T>(
-    state: &S,
+    state: &mut S,
     transport: &'a T,
+    page: &mut Page,
     flight: InFlightState,
     in_flight: &mut FuturesUnordered<HopFuture<'a>>,
+    counters: &mut LoopCounters,
 ) -> RuntimeResult<()>
 where
     S: StateProvider,
     T: HttpTransport,
 {
+    if flight.destination == FetchDestination::Iframe
+        && !frame_policy::allows_url(&flight.url, &page.url().origin())
+    {
+        return counters.reject_fetch_and_sync(state, page, flight.id, "blocked iframe URL");
+    }
     let cookie_header = cookie_header_for_url(state.cookies(), &flight.url)?;
     let hop_req = HttpRequest {
         url: flight.url.clone(),
@@ -381,6 +391,7 @@ where
             continue;
         };
         let flight = InFlightState {
+            destination: req.destination,
             id: req.id,
             url,
             method: req.method,
@@ -388,7 +399,7 @@ where
             body: req.body,
             hops: 0,
         };
-        push_hop(state, transport, flight, in_flight)?;
+        push_hop(state, transport, page, flight, in_flight, counters)?;
     }
     Ok(())
 }
@@ -470,10 +481,13 @@ where
 
             flight.url = next_url;
             flight.hops += 1;
-            return push_hop(state, transport, flight, in_flight);
+            return push_hop(state, transport, page, flight, in_flight, counters);
         }
     }
 
+    if flight.destination == FetchDestination::Iframe && !frame_policy::allows_document(&resp) {
+        return counters.reject_fetch_and_sync(state, page, flight.id, "blocked iframe document");
+    }
     let fetch_response = FetchResponse {
         status: resp.status.as_u16(),
         status_text: resp.status.canonical_reason().unwrap_or("").to_string(),
@@ -531,6 +545,79 @@ mod tests {
             self.now.fetch_add(delta, Ordering::Relaxed);
             ready(())
         }
+    }
+
+    #[tokio::test]
+    async fn form_navigation_commits_only_allowed_iframe_responses() {
+        let transport = AsyncMockTransport(|req: HttpRequest| async move {
+            assert_eq!(req.url.host_str(), Some("app.test"));
+            let mut response = HttpResponse {
+                status: StatusCode::OK,
+                headers: vec![],
+                set_cookies: vec![],
+                location: None,
+                body: b"<p>received</p>".to_vec(),
+            };
+            match req.url.path() {
+                "/submit" => assert_eq!(req.url.query(), Some("q=%82%A0")),
+                "/post" => {
+                    assert_eq!(req.method, "POST");
+                    assert_eq!(req.body.as_deref(), Some(b"q=test".as_slice()));
+                }
+                "/redirect" => {
+                    response.status = StatusCode::FOUND;
+                    response.location = Some("https://other.test/".into());
+                }
+                "/blocked" => response
+                    .headers
+                    .push(("X-Frame-Options".into(), "DENY".into())),
+                "/plain" => response
+                    .headers
+                    .push(("Content-Type".into(), "text/plain".into())),
+                other => panic!("unexpected request: {other}"),
+            }
+            Ok(response)
+        });
+        let mut browser = Browser::new(MemoryStateProvider::new(), transport);
+        let mut page = Page::load_with_state(
+            Url::parse("https://app.test/").unwrap(),
+            "<body></body>",
+            browser.state(),
+        )
+        .unwrap();
+        page.eval_to_string(r#"
+            globalThis.loaded = [];
+            for (const action of ["/submit", "/post", "/redirect", "/blocked", "/plain", "https://other.test/"]) {
+                const frame = document.createElement("iframe");
+                frame.name = "target" + document.getElementsByTagName("iframe").length;
+                document.body.appendChild(frame);
+                const form = document.createElement("form");
+                form.target = frame.name;
+                form.action = action;
+                form.acceptCharset = "Shift_JIS";
+                const input = document.createElement("input");
+                input.name = "q";
+                input.value = action === "/post" ? "test" : "あ";
+                if (action === "/post") form.method = "POST";
+                form.appendChild(input);
+                document.body.appendChild(form);
+                form.submit();
+                frame.onload = () => loaded.push(frame.contentWindow.location.href + ":" + frame.contentDocument.querySelector("p").textContent);
+            }
+        "#).unwrap();
+        let report = run_until_idle(
+            &mut browser,
+            &TokioClock::new(),
+            &mut page,
+            EventLoopOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.fetches_settled, 6);
+        assert_eq!(
+            page.eval_to_string("loaded.sort().join('|')").unwrap(),
+            "https://app.test/post:received|https://app.test/submit?q=%82%A0:received"
+        );
     }
 
     #[tokio::test]

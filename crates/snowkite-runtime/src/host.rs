@@ -58,12 +58,14 @@ impl HostCallbacks for PageHost {
 
     fn enqueue_fetch(
         &mut self,
+        destination: snowkite_v8::FetchDestination,
         url: String,
         method: String,
         headers: Vec<(String, String)>,
         body: Option<Vec<u8>>,
     ) -> u32 {
-        self.fetches.enqueue(url, method, headers, body)
+        self.fetches
+            .enqueue(destination, url, method, headers, body)
     }
 
     fn console_call(&mut self, kind: String, args: Vec<JsValue>) {

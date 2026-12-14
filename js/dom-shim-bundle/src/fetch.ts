@@ -2,6 +2,7 @@
 // JS only holds `id -> { resolve, reject }` and standard Headers/Response wrappers;
 // all network I/O, redirects, and cookie state live in Rust.
 
+import type { IframePost } from "@kitesurf/dom-shim/internal-state.ts";
 import { defineGlobals, type BootstrapContext } from "./globals.ts";
 
 export type ResolveFetchHook = (
@@ -263,12 +264,23 @@ function normalizeRequestBody(
   return String(body);
 }
 
+type RawResponse = {
+  status: number;
+  statusText: string;
+  url: string;
+  headers: ReadonlyArray<readonly [string, string]>;
+  body: Uint8Array;
+};
+
+export type FetchIframe = (url: string, post?: IframePost) => Promise<RawResponse>;
+
 interface PendingFetch {
-  resolve: (response: SnowkiteResponse) => void;
+  resolve: (response: RawResponse) => void;
   reject: (error: Error) => void;
 }
 
 export function installFetch(ctx: BootstrapContext): {
+  fetchIframe: FetchIframe;
   resolveFetch: ResolveFetchHook;
   rejectFetch: RejectFetchHook;
 } {
@@ -291,11 +303,21 @@ export function installFetch(ctx: BootstrapContext): {
       return Promise.reject(new TypeError("Request with GET/HEAD method cannot have body."));
     }
 
-    const id = core.enqueueFetch(resolvedUrl, method, headers.toPairs(), body);
+    const id = core.enqueueFetch(resolvedUrl, method, headers.toPairs(), body, false);
     return new Promise<SnowkiteResponse>((resolve, reject) => {
-      pending.set(id, { resolve, reject });
+      pending.set(id, {
+        resolve: ({ body, ...meta }) => resolve(new SnowkiteResponse(body, meta)),
+        reject,
+      });
     });
   }
+
+  const fetchIframe: FetchIframe = (url, post) => {
+    const id = post
+      ? core.enqueueFetch(url, "POST", [["content-type", post.contentType]], post.body, true)
+      : core.enqueueFetch(url, "GET", [], null, true);
+    return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+  };
 
   defineGlobals(global, {
     Headers: SnowkiteHeaders,
@@ -304,6 +326,7 @@ export function installFetch(ctx: BootstrapContext): {
   });
 
   return {
+    fetchIframe,
     resolveFetch(
       id: number,
       status: number,
@@ -315,14 +338,7 @@ export function installFetch(ctx: BootstrapContext): {
       const entry = pending.get(id);
       if (!entry) return;
       pending.delete(id);
-      entry.resolve(
-        new SnowkiteResponse(body, {
-          status,
-          statusText,
-          headers,
-          url,
-        }),
-      );
+      entry.resolve({ status, statusText, url, headers, body });
     },
     rejectFetch(id: number, message: string): void {
       const entry = pending.get(id);
