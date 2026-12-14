@@ -16,8 +16,8 @@ use url::Url;
 use crate::browser::{Browser, MAX_REDIRECT_HOPS};
 use crate::cookies::{apply_set_cookie_header, cookie_header_for_url};
 use crate::error::RuntimeResult;
+use crate::execution::{Execution, TaskRuntime};
 use crate::fetch::{FetchRequest, FetchResponse};
-use crate::frame_policy;
 use crate::page::Page;
 
 const DEFAULT_MAX_TURNS: usize = 10_000;
@@ -88,13 +88,15 @@ impl LoopCounters {
     fn advance_timers_and_sync<S: StateProvider>(
         &mut self,
         state: &mut S,
-        page: &mut Page,
+        env: &mut impl Environment,
         duration: Duration,
     ) -> RuntimeResult<()> {
-        let fired = page.advance_timers_with_limit(duration, self.remaining_turns())?;
+        let fired = env
+            .execution()
+            .advance_timers_with_limit(duration, self.remaining_turns())?;
         self.timers_fired += fired;
         if fired > 0 {
-            page.sync_state(state)?;
+            env.sync_state(state)?;
         }
         Ok(())
     }
@@ -102,12 +104,12 @@ impl LoopCounters {
     fn reject_fetch_and_sync<S: StateProvider>(
         &mut self,
         state: &mut S,
-        page: &mut Page,
+        env: &mut impl Environment,
         id: u32,
         message: &str,
     ) -> RuntimeResult<()> {
-        page.execution.reject_fetch(id, message)?;
-        page.sync_state(state)?;
+        env.execution().reject_fetch(id, message)?;
+        env.sync_state(state)?;
         self.fetches_settled += 1;
         Ok(())
     }
@@ -115,12 +117,12 @@ impl LoopCounters {
     fn resolve_fetch_and_sync<S: StateProvider>(
         &mut self,
         state: &mut S,
-        page: &mut Page,
+        env: &mut impl Environment,
         id: u32,
         response: FetchResponse,
     ) -> RuntimeResult<()> {
-        page.execution.resolve_fetch(id, response)?;
-        page.sync_state(state)?;
+        env.execution().resolve_fetch(id, response)?;
+        env.sync_state(state)?;
         self.fetches_settled += 1;
         Ok(())
     }
@@ -216,7 +218,7 @@ pub async fn run_until_parts<S, T, C, F>(
     clock: &C,
     page: &mut Page,
     options: EventLoopOptions,
-    mut should_stop: F,
+    should_stop: F,
 ) -> RuntimeResult<EventLoopReport>
 where
     S: StateProvider,
@@ -224,6 +226,31 @@ where
     C: Clock,
     F: FnMut(&mut Page) -> RuntimeResult<bool>,
 {
+    drive(state, transport, clock, page, options, should_stop).await
+}
+
+/// State synchronization and fetch policy belong to the environment running the tasks.
+pub(crate) trait Environment {
+    type Runtime: TaskRuntime + 'static;
+    fn execution(&mut self) -> &mut Execution<Self::Runtime>;
+    fn sync_state(&mut self, state: &mut impl StateProvider) -> RuntimeResult<()>;
+    fn cookies_changed(&mut self, state: &impl StateProvider) -> RuntimeResult<()>;
+    fn check_request(&self, destination: FetchDestination, url: &Url) -> Result<(), &'static str>;
+    fn check_response(
+        &self,
+        destination: FetchDestination,
+        response: &HttpResponse,
+    ) -> Result<(), &'static str>;
+}
+
+pub(crate) async fn drive<E: Environment>(
+    state: &mut impl StateProvider,
+    transport: &impl HttpTransport,
+    clock: &impl Clock,
+    env: &mut E,
+    options: EventLoopOptions,
+    mut should_stop: impl FnMut(&mut E) -> RuntimeResult<bool>,
+) -> RuntimeResult<EventLoopReport> {
     let mut in_flight: FuturesUnordered<HopFuture<'_>> = FuturesUnordered::new();
     let mut counters = LoopCounters::new(options.max_turns);
     let deadline_ms = options.timeout.map(|d| {
@@ -232,26 +259,26 @@ where
     });
 
     loop {
-        if should_stop(page)? {
-            let idle = in_flight.is_empty() && page.next_timer_delay().is_none();
+        if should_stop(env)? {
+            let idle = in_flight.is_empty() && env.execution().next_timer_delay().is_none();
             return Ok(counters.into_report(idle));
         }
 
         // 1. Drain any newly queued JS `fetch()` requests and launch their first hop.
-        drain_and_launch_fetches(state, transport, page, &mut in_flight, &mut counters)?;
+        drain_and_launch_fetches(state, transport, env, &mut in_flight, &mut counters)?;
 
         if counters.exhausted() || deadline_ms.is_some_and(|dl| clock.now_ms() >= dl) {
             return Ok(counters.into_report(false));
         }
 
-        let next_delay = page.next_timer_delay();
+        let next_delay = env.execution().next_timer_delay();
         if in_flight.is_empty() && next_delay.is_none() {
             return Ok(counters.into_report(true));
         }
 
         // 2. Fire immediately-due timers without going through a zero-duration sleep.
         if next_delay == Some(Duration::ZERO) {
-            counters.advance_timers_and_sync(state, page, Duration::ZERO)?;
+            counters.advance_timers_and_sync(state, env, Duration::ZERO)?;
             continue;
         }
 
@@ -274,7 +301,7 @@ where
                     handle_hop_outcome(
                         state,
                         transport,
-                        page,
+                        env,
                         outcome,
                         &mut in_flight,
                         &mut counters,
@@ -286,7 +313,7 @@ where
                 if sleep_is_deadline {
                     return Ok(counters.into_report(false));
                 }
-                counters.advance_timers_and_sync(state, page, dur)?;
+                counters.advance_timers_and_sync(state, env, dur)?;
             }
             (true, Some(dur)) => {
                 let sleep_fut = pin!(clock.sleep(dur));
@@ -295,7 +322,7 @@ where
                         handle_hop_outcome(
                             state,
                             transport,
-                            page,
+                            env,
                             outcome,
                             &mut in_flight,
                             &mut counters,
@@ -303,12 +330,12 @@ where
 
                         let elapsed_ms = clock.now_ms().saturating_sub(wait_started_ms);
                         if elapsed_ms > 0
-                            && page.next_timer_delay().is_some()
+                            && env.execution().next_timer_delay().is_some()
                             && !counters.exhausted()
                         {
                             counters.advance_timers_and_sync(
                                 state,
-                                page,
+                                env,
                                 Duration::from_millis(elapsed_ms),
                             )?;
                         }
@@ -318,7 +345,7 @@ where
                         if sleep_is_deadline {
                             return Ok(counters.into_report(false));
                         }
-                        counters.advance_timers_and_sync(state, page, dur)?;
+                        counters.advance_timers_and_sync(state, env, dur)?;
                     }
                 }
             }
@@ -330,7 +357,7 @@ where
 fn push_hop<'a, S, T>(
     state: &mut S,
     transport: &'a T,
-    page: &mut Page,
+    env: &mut impl Environment,
     flight: InFlightState,
     in_flight: &mut FuturesUnordered<HopFuture<'a>>,
     counters: &mut LoopCounters,
@@ -339,10 +366,8 @@ where
     S: StateProvider,
     T: HttpTransport,
 {
-    if flight.destination == FetchDestination::Iframe
-        && !frame_policy::allows_url(&flight.url, &page.url().origin())
-    {
-        return counters.reject_fetch_and_sync(state, page, flight.id, "blocked iframe URL");
+    if let Err(reason) = env.check_request(flight.destination, &flight.url) {
+        return counters.reject_fetch_and_sync(state, env, flight.id, reason);
     }
     let cookie_header = cookie_header_for_url(state.cookies(), &flight.url)?;
     let hop_req = HttpRequest {
@@ -365,7 +390,7 @@ where
 fn drain_and_launch_fetches<'a, S, T>(
     state: &mut S,
     transport: &'a T,
-    page: &mut Page,
+    env: &mut impl Environment,
     in_flight: &mut FuturesUnordered<HopFuture<'a>>,
     counters: &mut LoopCounters,
 ) -> RuntimeResult<()>
@@ -373,18 +398,18 @@ where
     S: StateProvider,
     T: HttpTransport,
 {
-    if !page.execution.has_pending_fetches() {
+    if !env.execution().has_pending_fetches() {
         return Ok(());
     }
-    // Flush any `document.cookie` writes before reading outgoing cookies.
-    page.sync_state(state)?;
+    // Flush any `cookie` writes before reading outgoing cookies.
+    env.sync_state(state)?;
 
-    let requests: Vec<FetchRequest> = page.execution.drain_fetch_requests();
+    let requests: Vec<FetchRequest> = env.execution().drain_fetch_requests();
     for req in requests {
         let Ok(url) = Url::parse(&req.url) else {
             counters.reject_fetch_and_sync(
                 state,
-                page,
+                env,
                 req.id,
                 &format!("invalid fetch URL: {}", req.url),
             )?;
@@ -399,7 +424,7 @@ where
             body: req.body,
             hops: 0,
         };
-        push_hop(state, transport, page, flight, in_flight, counters)?;
+        push_hop(state, transport, env, flight, in_flight, counters)?;
     }
     Ok(())
 }
@@ -407,7 +432,7 @@ where
 fn handle_hop_outcome<'a, S, T>(
     state: &mut S,
     transport: &'a T,
-    page: &mut Page,
+    env: &mut impl Environment,
     outcome: HopOutcome,
     in_flight: &mut FuturesUnordered<HopFuture<'a>>,
     counters: &mut LoopCounters,
@@ -420,28 +445,23 @@ where
     let resp = match outcome.result {
         Ok(resp) => resp,
         Err(err) => {
-            return counters.reject_fetch_and_sync(state, page, flight.id, err.message());
+            return counters.reject_fetch_and_sync(state, env, flight.id, err.message());
         }
     };
 
-    // Apply every `Set-Cookie` header on this hop immediately and keep `document.cookie` in sync.
+    // Apply every `Set-Cookie` header on this hop immediately and notify the environment.
     if !resp.set_cookies.is_empty() {
         for raw_cookie in &resp.set_cookies {
             apply_set_cookie_header(state.cookies_mut(), raw_cookie, &flight.url)?;
         }
-        page.refresh_cookie_string(state)?;
+        env.cookies_changed(state)?;
     }
 
     // Follow HTTP redirects per WHATWG Fetch.
     if resp.is_redirect() {
         if let Some(loc) = resp.location.as_deref() {
             if flight.hops >= MAX_REDIRECT_HOPS {
-                return counters.reject_fetch_and_sync(
-                    state,
-                    page,
-                    flight.id,
-                    "too many redirects",
-                );
+                return counters.reject_fetch_and_sync(state, env, flight.id, "too many redirects");
             }
 
             let next_url = match flight.url.join(loc) {
@@ -449,7 +469,7 @@ where
                 Err(err) => {
                     return counters.reject_fetch_and_sync(
                         state,
-                        page,
+                        env,
                         flight.id,
                         &format!("invalid redirect location: {err}"),
                     );
@@ -481,12 +501,12 @@ where
 
             flight.url = next_url;
             flight.hops += 1;
-            return push_hop(state, transport, page, flight, in_flight, counters);
+            return push_hop(state, transport, env, flight, in_flight, counters);
         }
     }
 
-    if flight.destination == FetchDestination::Iframe && !frame_policy::allows_document(&resp) {
-        return counters.reject_fetch_and_sync(state, page, flight.id, "blocked iframe document");
+    if let Err(reason) = env.check_response(flight.destination, &resp) {
+        return counters.reject_fetch_and_sync(state, env, flight.id, reason);
     }
     let fetch_response = FetchResponse {
         status: resp.status.as_u16(),
@@ -495,7 +515,7 @@ where
         headers: resp.headers,
         body: resp.body,
     };
-    counters.resolve_fetch_and_sync(state, page, flight.id, fetch_response)
+    counters.resolve_fetch_and_sync(state, env, flight.id, fetch_response)
 }
 
 #[cfg(test)]
@@ -618,6 +638,46 @@ mod tests {
             page.eval_to_string("loaded.sort().join('|')").unwrap(),
             "https://app.test/post:received|https://app.test/submit?q=%82%A0:received"
         );
+    }
+
+    #[tokio::test]
+    async fn timer_cookie_writes_reach_fetch_and_response_cookies_reach_its_continuation() {
+        let transport = AsyncMockTransport(|req: HttpRequest| async move {
+            assert_eq!(req.cookie_header.as_deref(), Some("before=1"));
+            Ok(HttpResponse {
+                status: StatusCode::OK,
+                headers: vec![],
+                set_cookies: vec!["after=2; Path=/".into()],
+                location: None,
+                body: vec![],
+            })
+        });
+        let mut browser = Browser::new(MemoryStateProvider::new(), transport);
+        let mut page = Page::load_with_state(
+            Url::parse("https://app.test/").unwrap(),
+            "<body></body>",
+            browser.state(),
+        )
+        .unwrap();
+        page.eval_to_string(
+            r#"
+            setTimeout(() => {
+                document.cookie = 'before=1';
+                fetch('/').then(() => { globalThis.seen = document.cookie; });
+            }, 0)
+        "#,
+        )
+        .unwrap();
+        let report = run_until_idle(
+            &mut browser,
+            &VirtualClock::default(),
+            &mut page,
+            EventLoopOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!((report.timers_fired, report.fetches_settled), (1, 1));
+        assert!(page.eval_to_string("seen").unwrap().contains("after=2"));
     }
 
     #[tokio::test]
