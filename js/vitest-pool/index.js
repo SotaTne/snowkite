@@ -3,13 +3,13 @@ import { createBirpc } from "birpc";
 import { bundle } from "./bundle.js";
 import { runPage } from "./transport.js";
 
-export function snowkitePool({ binary, timeout = 30000 }) {
+export function snowkitePool({ binary, url, timeout = 30000 }) {
   if (typeof binary !== "string" || !binary.trim()) {
     throw new TypeError("snowkitePool requires a non-empty binary path");
   }
   return {
     name: "snowkite",
-    createPoolWorker: () => new SnowkiteWorker(binary, timeout),
+    createPoolWorker: () => new SnowkiteWorker(binary, url, timeout),
   };
 }
 
@@ -17,9 +17,10 @@ class SnowkiteWorker extends EventEmitter {
   name = "snowkite";
   controller = new AbortController();
 
-  constructor(binary, timeout) {
+  constructor(binary, url, timeout) {
     super();
     this.binary = binary;
+    this.url = url;
     this.timeout = timeout;
     this.rpc = createBirpc({ onCancel: () => this.controller.abort() }, {
       post: data => this.emit("message", data),
@@ -64,6 +65,7 @@ class SnowkiteWorker extends EventEmitter {
       const events = await runPage(this.binary, source, { type, ctx }, {
         signal: this.controller.signal,
         timeout: this.timeout,
+        url: this.url,
       });
       for (const [method, ...args] of events) {
         if (!["onQueued", "onCollected", "onTaskUpdate"].includes(method)) {

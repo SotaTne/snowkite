@@ -36,7 +36,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             let cfg = SuiteConfig::load()?;
             suites::wpt::run(&cfg, args).await
         }
-        Command::Vitest => suites::vitest::run().await,
+        Command::Vitest { url } => suites::vitest::run(url).await,
         Command::Summarize(args) => report::summarize::run(args),
     }
 }

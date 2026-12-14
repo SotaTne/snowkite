@@ -1,8 +1,14 @@
 # @snowkite/vitest-pool
 
 Vitest のテストファイルを Snowkite の V8 で実行する実験用の Custom Pool です。
-各ファイルは新しいプロセスと空のページ（`https://snowkite.test/`）で実行します。
+各ファイルは新しいプロセスと空のページ（既定は `https://snowkite.test/`）で実行します。
 同じファイル内のテストは DOM とグローバル変数を共有します。
+`url` に絶対 URL を指定すると、初期ページの URL と相対 URL の解決先が変わります。
+初期化時にその URL への通信は発生しません。
+
+```js
+snowkitePool({ binary: "../../target/ci/snowkite-test-runner", url: "https://example.test/app/" });
+```
 
 ## 実行
 

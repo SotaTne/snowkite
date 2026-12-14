@@ -7,16 +7,12 @@ use snowkite_io_std::{ReqwestTransport, TokioClock};
 use snowkite_runtime::{run_until, Browser, EventLoopOptions, Page};
 use snowkite_state_std::MemoryStateProvider;
 
-pub async fn run() -> Result<ExitCode, String> {
+pub async fn run(url: url::Url) -> Result<ExitCode, String> {
     let source = io::read_to_string(io::stdin()).map_err(|e| e.to_string())?;
     let transport = ReqwestTransport::new().map_err(|e| e.to_string())?;
     let mut browser = Browser::new(MemoryStateProvider::new(), transport);
-    let mut page = Page::load(
-        "https://snowkite.test/".parse().expect("valid test URL"),
-        "<!doctype html><body></body>",
-        "",
-    )
-    .map_err(|e| e.to_string())?;
+    let mut page =
+        Page::load(url, "<!doctype html><body></body>", "").map_err(|e| e.to_string())?;
     page.eval(&source).map_err(|e| e.to_string())?;
     run_until(
         &mut browser,
