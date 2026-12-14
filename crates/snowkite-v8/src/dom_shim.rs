@@ -2,7 +2,8 @@
 //! Rust and `js/dom-shim-bundle`.
 //!
 pub(crate) mod hooks;
-pub(crate) mod initialize;
+mod initialize;
+pub(crate) mod runtime;
 
 use snowkite_state::StorageKind;
 

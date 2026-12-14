@@ -216,15 +216,14 @@ mod tests {
 
     use super::super::{add_page_core, bind_fn, create_core};
     use super::{CoreArgs, FromCoreCall, FromJsValue, IntoJsValue};
-    use crate::host_callbacks::test_host;
-    use crate::{DomHandle, JsRuntime};
+    use crate::DomHandle;
 
     /// Run `f` in a fresh runtime. Exceptions are caught, not thrown.
     fn with_scope(
         f: impl FnOnce(&mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>),
     ) {
         let dom = DomHandle::new("<p></p>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = crate::bridge::test_runtime(dom);
         rt.with_scope(|scope| {
             f(scope);
             Ok(())

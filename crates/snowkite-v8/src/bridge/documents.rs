@@ -7,7 +7,7 @@
 //!
 //! The isolate slot holds one [`DomRegistryHandle`], which shares the
 //! [`DomRegistry`], the table from ids to documents. The internal field is
-//! read and written only through [`DomHandleObject`]. The page's document is owned by `JsRuntime`. A document made by
+//! read and written only through [`DomHandleObject`]. The page's document is owned by `PageBindings`. A document made by
 //! `new DomHandle(html, baseUrl)` is owned by a [`DocumentOwner`], which the
 //! handle's guaranteed finalizer drops once the handle is collected or the
 //! isolate is torn down.
@@ -35,7 +35,7 @@ struct DomEntry {
     /// The owner keeps the document alive, so this never holds it.
     dom: rc::Weak<DomHandle>,
     /// Keeps the handle's finalizer installed. Dropping a `v8::Weak` removes
-    /// its finalizer. `None` for the page, whose document `JsRuntime` owns.
+    /// its finalizer. `None` for the page, whose document `PageBindings` owns.
     handle: Option<v8::Weak<v8::Object>>,
 }
 

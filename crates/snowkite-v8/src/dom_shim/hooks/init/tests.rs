@@ -31,7 +31,7 @@ test_hooks! {
         let mut runtime = JsRuntime::with_dom_shim(dom, state, test_host()).unwrap();
 
         assert_eq!(runtime.eval_to_string("document.title").unwrap(), "Ready");
-        assert!(runtime.hooks().is_some());
+        assert!(runtime.hooks().drain_cookie_writes().unwrap().is_empty());
     }
 }
 

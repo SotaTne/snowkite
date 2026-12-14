@@ -13,6 +13,7 @@ mod value;
 
 pub use dom_shim::hooks::PageHooks;
 pub use dom_shim::hooks::PageHooks as RuntimeHooks;
+pub use dom_shim::runtime::PageRuntime;
 pub use dom_shim::{InitialPageState, JsStorageOp, PageLifecycleEvent};
 pub use error::EvalError;
 pub use host_callbacks::{FetchDestination, HostCallbacks, HostCallbacksHandle};

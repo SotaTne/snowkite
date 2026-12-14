@@ -214,7 +214,7 @@ mod tests {
 
         assert_eq!(reqs[2].url, "https://api.test/fail");
 
-        let mut hooks = rt.hooks().unwrap();
+        let mut hooks = rt.hooks();
         hooks
             .resolve_fetch(
                 reqs[0].id,
@@ -334,7 +334,7 @@ mod tests {
             Some(b"{\"title\":\"ship\"}".as_slice())
         );
 
-        let mut hooks = rt.hooks().unwrap();
+        let mut hooks = rt.hooks();
         hooks
             .resolve_fetch(
                 pending[0].id,

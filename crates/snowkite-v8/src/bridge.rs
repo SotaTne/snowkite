@@ -1140,13 +1140,40 @@ fn cb_apply_ops(
 }
 
 #[cfg(test)]
+fn test_runtime(dom: DomHandle) -> crate::JsRuntime<Rc<DomHandle>> {
+    use crate::snapshot_gate::SnapshotKey;
+    use crate::v8_context::V8Context;
+    crate::JsRuntime::bind(
+        V8Context::new(v8::CreateParams::default(), SnapshotKey::Default),
+        crate::host_callbacks::test_host(),
+        |context| {
+            let dom = Rc::new(dom);
+            context.set_slot(DomRegistryHandle::new(&dom));
+            Ok(dom)
+        },
+    )
+    .unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::{add_page_core, create_core, DomRegistryHandle, TextDecoderState};
     use crate::host_callbacks::test_host;
     use crate::{DomHandle, InitialPageState, JsRuntime};
 
+    #[test]
+    fn plain_runtime_has_no_document_registry() {
+        let mut runtime = JsRuntime::new(test_host());
+        runtime
+            .with_scope(|scope| {
+                assert!(scope.get_slot::<DomRegistryHandle>().is_none());
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// Call `function_source` with a fresh private core, as `initializePage` receives it.
-    fn call_with_core(rt: &mut JsRuntime, function_source: &str) -> String {
+    fn call_with_core<B>(rt: &mut JsRuntime<B>, function_source: &str) -> String {
         rt.with_scope(|scope| {
             let core = create_core(scope);
             add_page_core(scope, core);
@@ -1165,7 +1192,7 @@ mod tests {
     }
 
     /// The number of documents the runtime's registry holds.
-    fn document_count(rt: &mut JsRuntime) -> usize {
+    fn document_count<B>(rt: &mut JsRuntime<B>) -> usize {
         rt.with_scope(|scope| Ok(scope.get_slot::<DomRegistryHandle>().unwrap().len()))
             .unwrap()
     }
@@ -1173,7 +1200,7 @@ mod tests {
     #[test]
     fn a_handle_from_the_core_constructor_parses_its_own_document() {
         let dom = DomHandle::new(r#"<p id="page"></p>"#, "https://example.com/");
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = crate::bridge::test_runtime(dom);
 
         // The same call as `DomHandleCtor` in the DOM shim's `DOMParser`.
         let result = call_with_core(
@@ -1197,7 +1224,7 @@ mod tests {
     #[test]
     fn a_document_method_throws_a_type_error_without_a_handle_as_this() {
         let dom = DomHandle::new("<p></p>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = crate::bridge::test_runtime(dom);
 
         let result = call_with_core(
             &mut rt,
@@ -1227,7 +1254,7 @@ mod tests {
     #[test]
     fn the_decoder_core_names_no_document_until_the_page_is_added() {
         let dom = DomHandle::new("<p></p>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = crate::bridge::test_runtime(dom);
 
         let result = rt
             .with_scope(|scope| {
@@ -1262,7 +1289,7 @@ mod tests {
     #[test]
     fn a_parsed_document_is_released_when_its_handle_is_collected() {
         let dom = DomHandle::new("<p></p>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = crate::bridge::test_runtime(dom);
         assert_eq!(document_count(&mut rt), 1);
 
         call_with_core(
@@ -1292,7 +1319,7 @@ mod tests {
     #[test]
     fn parsed_documents_are_released_with_the_isolate() {
         let dom = DomHandle::new("<p></p>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = crate::bridge::test_runtime(dom);
         call_with_core(
             &mut rt,
             r#"(core) => {
@@ -1315,7 +1342,7 @@ mod tests {
     #[test]
     fn core_functions_live_on_its_prototype_so_the_dom_shim_can_shadow_them() {
         let dom = DomHandle::new("<p></p>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = crate::bridge::test_runtime(dom);
 
         // The same steps as `installDetachedWrapperHooks` in the DOM shim.
         let result = call_with_core(
@@ -1339,7 +1366,7 @@ mod tests {
             "<html><head><title>Snowkite</title></head><body><div id=\"app\">Hello</div></body></html>",
             "https://example.com/",
         );
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = crate::bridge::test_runtime(dom);
 
         assert_eq!(
             call_with_core(&mut rt, "(core) => core.title()"),
@@ -1368,10 +1395,10 @@ mod tests {
             r#"<div id="app" data-ready="true">Hello<span> World</span></div>"#
         );
 
-        let app_id = rt.dom().get_element_by_id("app");
+        let app_id = rt.bindings().get_element_by_id("app");
         assert!(app_id >= 0);
         assert_eq!(
-            rt.dom().outer_html(app_id as u32),
+            rt.bindings().outer_html(app_id as u32),
             r#"<div id="app" data-ready="true">Hello<span> World</span></div>"#
         );
     }
@@ -1382,7 +1409,7 @@ mod tests {
             r#"<div id="box" data-tmp="1"><p id="child">old</p></div>"#,
             "https://example.com/",
         );
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = crate::bridge::test_runtime(dom);
 
         let inner = call_with_core(
             &mut rt,
