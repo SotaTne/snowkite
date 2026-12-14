@@ -13,6 +13,7 @@ mod console;
 pub mod cookies;
 mod error;
 pub mod event_loop;
+mod execution;
 mod execution_thread;
 mod fetch;
 mod frame_policy;

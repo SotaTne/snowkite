@@ -106,7 +106,7 @@ impl LoopCounters {
         id: u32,
         message: &str,
     ) -> RuntimeResult<()> {
-        page.reject_fetch(id, message)?;
+        page.execution.reject_fetch(id, message)?;
         page.sync_state(state)?;
         self.fetches_settled += 1;
         Ok(())
@@ -119,7 +119,7 @@ impl LoopCounters {
         id: u32,
         response: FetchResponse,
     ) -> RuntimeResult<()> {
-        page.resolve_fetch(id, response)?;
+        page.execution.resolve_fetch(id, response)?;
         page.sync_state(state)?;
         self.fetches_settled += 1;
         Ok(())
@@ -373,13 +373,13 @@ where
     S: StateProvider,
     T: HttpTransport,
 {
-    if !page.has_pending_fetches() {
+    if !page.execution.has_pending_fetches() {
         return Ok(());
     }
     // Flush any `document.cookie` writes before reading outgoing cookies.
     page.sync_state(state)?;
 
-    let requests: Vec<FetchRequest> = page.drain_fetch_requests();
+    let requests: Vec<FetchRequest> = page.execution.drain_fetch_requests();
     for req in requests {
         let Ok(url) = Url::parse(&req.url) else {
             counters.reject_fetch_and_sync(

@@ -12,9 +12,7 @@ use url::Url;
 use crate::console::ConsoleMessage;
 use crate::cookies::{apply_document_cookie_write, document_cookie_string};
 use crate::error::RuntimeResult;
-use crate::execution_thread::ExecutionThread;
-use crate::fetch::{FetchRequest, FetchResponse};
-use crate::host::{PageHost, PageHostHandle};
+use crate::execution::{Execution, TaskRuntime};
 use crate::scripts::{scan_classic_scripts, ScriptSource};
 
 const DEFAULT_MAX_TIMER_TASKS: usize = 10_000;
@@ -25,12 +23,13 @@ const DEFAULT_MAX_TIMER_TASKS: usize = 10_000;
 /// be open at once and used or dropped in any order.
 pub struct Page {
     url: Url,
-    thread: ExecutionThread<PageCore>,
+    pub(crate) execution: Execution<PageRuntime>,
 }
 
-struct PageCore {
-    runtime: PageRuntime,
-    host: PageHostHandle,
+impl TaskRuntime for PageRuntime {
+    fn task_hooks(&mut self) -> snowkite_v8::TaskHooks<'_> {
+        PageRuntime::task_hooks(self)
+    }
 }
 
 impl Page {
@@ -79,17 +78,12 @@ impl Page {
     ) -> RuntimeResult<(Self, String)> {
         let initial_page_state = Self::initial_page_state(&url, state)?;
         let content_type = content_type.to_owned();
-        let (thread, html) = ExecutionThread::spawn(move || {
-            let host = PageHost::new_handle();
-            let (runtime, html) = PageRuntime::with_html_bytes(
-                bytes,
-                &content_type,
-                &initial_page_state,
-                host.clone(),
-            )?;
-            Ok((PageCore { runtime, host }, html))
+        let (execution, html) = Execution::start(move |host| {
+            let (runtime, html) =
+                PageRuntime::with_html_bytes(bytes, &content_type, &initial_page_state, host)?;
+            Ok((runtime, html))
         })?;
-        Ok((Self { url, thread }, html))
+        Ok((Self { url, execution }, html))
     }
 
     fn initial_page_state<S: StateProvider>(
@@ -115,13 +109,12 @@ impl Page {
     ) -> RuntimeResult<Self> {
         let html = html.to_owned();
         let base_url = url.to_string();
-        let (thread, ()) = ExecutionThread::spawn(move || {
+        let (execution, ()) = Execution::start(move |host| {
             let dom = DomHandle::new(&html, &base_url);
-            let host = PageHost::new_handle();
-            let runtime = PageRuntime::with_dom_shim(dom, &initial_page_state, host.clone())?;
-            Ok((PageCore { runtime, host }, ()))
+            let runtime = PageRuntime::with_dom_shim(dom, &initial_page_state, host)?;
+            Ok((runtime, ()))
         })?;
-        Ok(Self { url, thread })
+        Ok(Self { url, execution })
     }
 
     /// Refresh the script-visible `document.cookie` snapshot from `state`
@@ -131,16 +124,13 @@ impl Page {
         state: &S,
     ) -> RuntimeResult<()> {
         let updated = document_cookie_string(state.cookies(), &self.url)?;
-        self.thread
+        self.execution
             .call(move |core| core.runtime.hooks().set_cookie_string(&updated))?;
         Ok(())
     }
 
-    /// Return the remaining delay until the next scheduled timer, or `None` if idle.
     pub fn next_timer_delay(&self) -> Option<Duration> {
-        self.thread
-            .call(|core| core.host.borrow().next_timer_delay_ms())
-            .map(Duration::from_millis)
+        self.execution.next_timer_delay()
     }
 
     /// Deterministically advance this page's virtual timer clock by `duration`,
@@ -157,61 +147,17 @@ impl Page {
         duration: Duration,
         max_tasks: usize,
     ) -> RuntimeResult<usize> {
-        let delta_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-        self.thread.call(move |core| {
-            let timers = core.host.borrow().timers();
-            let mut hooks = core.runtime.task_hooks();
-            Ok(crate::timers::advance(
-                &timers,
-                delta_ms,
-                max_tasks,
-                |due| hooks.invoke_timer(due.id, due.keep_callback),
-            )?)
-        })
+        self.execution
+            .advance_timers_with_limit(duration, max_tasks)
     }
 
-    /// Return `true` if page scripts have queued at least one un-drained `fetch()` request.
-    pub(crate) fn has_pending_fetches(&self) -> bool {
-        self.thread
-            .call(|core| core.host.borrow().has_pending_fetches())
-    }
-
-    /// Drain all outbound `fetch()` requests queued by page scripts in FIFO order.
-    pub(crate) fn drain_fetch_requests(&self) -> Vec<FetchRequest> {
-        self.thread
-            .call(|core| core.host.borrow_mut().drain_fetch_requests())
-    }
-
-    /// Resolve the page's pending `fetch()` promise `id` with `response`.
-    pub(crate) fn resolve_fetch(&mut self, id: u32, response: FetchResponse) -> RuntimeResult<()> {
-        self.thread.call(move |core| {
-            Ok(core.runtime.task_hooks().resolve_fetch(
-                id,
-                response.status,
-                &response.status_text,
-                &response.url,
-                &response.headers,
-                response.body,
-            )?)
-        })
-    }
-
-    /// Reject the page's pending `fetch()` promise `id` with a `TypeError`.
-    pub(crate) fn reject_fetch(&mut self, id: u32, message: &str) -> RuntimeResult<()> {
-        let message = message.to_owned();
-        self.thread
-            .call(move |core| Ok(core.runtime.task_hooks().reject_fetch(id, &message)?))
-    }
-
-    /// Drain all `console.*` messages emitted by page scripts in FIFO order.
     pub fn drain_console_messages(&self) -> Vec<ConsoleMessage> {
-        self.thread
-            .call(|core| core.host.borrow_mut().drain_console_messages())
+        self.execution.drain_console_messages()
     }
 
     /// Drain document lifecycle events recorded by the DOM shim.
     pub fn drain_lifecycle_events(&mut self) -> RuntimeResult<Vec<PageLifecycleEvent>> {
-        self.thread
+        self.execution
             .call(|core| Ok(core.runtime.hooks().drain_lifecycle_events()?))
     }
 
@@ -219,7 +165,7 @@ impl Page {
     /// mutations back into `state` and refresh the script-visible `document.cookie`.
     pub fn sync_state<S: StateProvider>(&mut self, state: &mut S) -> RuntimeResult<()> {
         let cookie_writes = self
-            .thread
+            .execution
             .call(|core| core.runtime.hooks().drain_cookie_writes())?;
         if !cookie_writes.is_empty() {
             for raw in cookie_writes {
@@ -230,7 +176,7 @@ impl Page {
 
         let origin = self.url.origin().ascii_serialization();
         let storage_ops = self
-            .thread
+            .execution
             .call(|core| core.runtime.hooks().drain_storage_ops())?;
         for op in storage_ops {
             match op {
@@ -253,12 +199,12 @@ impl Page {
     }
 
     pub fn title(&self) -> String {
-        self.thread.call(|core| core.runtime.dom().title())
+        self.execution.call(|core| core.runtime.dom().title())
     }
 
     pub fn eval(&mut self, source: &str) -> RuntimeResult<JsValue> {
         let source = source.to_owned();
-        self.thread
+        self.execution
             .call(move |core| Ok(core.runtime.eval(&source)?))
     }
 
@@ -268,7 +214,7 @@ impl Page {
         retain_object: bool,
     ) -> RuntimeResult<(JsValue, Option<u64>)> {
         let source = source.to_owned();
-        self.thread
+        self.execution
             .call(move |core| Ok(core.runtime.eval_with_object_id(&source, retain_object)?))
     }
 
@@ -282,7 +228,7 @@ impl Page {
     ) -> RuntimeResult<(JsValue, Option<u64>)> {
         let function_declaration = function_declaration.to_owned();
         let args = args.to_vec();
-        self.thread.call(move |core| {
+        self.execution.call(move |core| {
             Ok(core.runtime.call_function_on(
                 &function_declaration,
                 this_object_id,
@@ -294,18 +240,18 @@ impl Page {
     }
 
     pub fn release_object(&mut self, object_id: u64) {
-        self.thread
+        self.execution
             .call(move |core| core.runtime.release_object(object_id));
     }
 
     pub fn eval_to_string(&mut self, source: &str) -> RuntimeResult<String> {
         let source = source.to_owned();
-        self.thread
+        self.execution
             .call(move |core| Ok(core.runtime.eval_to_string(&source)?))
     }
 
     pub(crate) fn static_iframe_urls(&self) -> RuntimeResult<Vec<String>> {
-        self.thread
+        self.execution
             .call(|core| Ok(core.runtime.hooks().static_iframe_urls()?))
     }
 
@@ -316,7 +262,7 @@ impl Page {
         content_type: String,
         body: Vec<u8>,
     ) -> RuntimeResult<()> {
-        self.thread.call(move |core| {
+        self.execution.call(move |core| {
             Ok(core
                 .runtime
                 .hooks()
@@ -325,7 +271,7 @@ impl Page {
     }
 
     pub fn take_unhandled_rejections(&self) -> Vec<String> {
-        self.thread
+        self.execution
             .call(|core| core.runtime.take_unhandled_rejections())
     }
 
@@ -497,7 +443,7 @@ mod tests {
     fn page_thread_panic_reaches_the_caller() {
         let page = Page::load(Url::parse("https://a.test/").unwrap(), "", "").unwrap();
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            page.thread
+            page.execution
                 .call(|_| -> () { panic!("boom on page thread") })
         }));
         let payload = caught.expect_err("panic must reach the caller");
