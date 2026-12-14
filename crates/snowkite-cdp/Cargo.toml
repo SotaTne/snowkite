@@ -10,6 +10,7 @@ default = []
 server = ["dep:axum", "dep:futures-util", "dep:tokio"]
 
 [dependencies]
+snowkite-control = { path = "../snowkite-control" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
 serde = { version = "1", features = ["derive"] }

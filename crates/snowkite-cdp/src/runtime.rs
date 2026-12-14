@@ -270,7 +270,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
                 let idx = self.resolve_target_idx(session_id)?;
                 if let (Ok(id), Some(page)) = (
                     parse_object_id(&p.object_id),
-                    self.targets[idx].page.as_mut(),
+                    self.targets[idx].target.page_mut(),
                 ) {
                     page.release_object(id);
                 }
@@ -311,8 +311,8 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
     ) -> Result<Value, CdpError> {
         let idx = self.resolve_target_idx(session_id)?;
         let page = self.targets[idx]
-            .page
-            .as_mut()
+            .target
+            .page_mut()
             .ok_or_else(|| CdpError::server("target has no active page"))?;
 
         let retain = !params.return_by_value;
@@ -348,8 +348,8 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         }
 
         let page = self.targets[idx]
-            .page
-            .as_mut()
+            .target
+            .page_mut()
             .ok_or_else(|| CdpError::server("target has no active page"))?;
 
         let retain = !params.return_by_value;
@@ -372,12 +372,12 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         session_id: Option<&str>,
         events: &mut Vec<CdpEvent>,
     ) {
-        let target = &self.targets[idx];
-        let Some(page) = target.page.as_ref() else {
+        let entry = &self.targets[idx];
+        let Some(page) = entry.target.page() else {
             return;
         };
         let messages = page.drain_console_messages();
-        if !target.runtime_events_enabled || messages.is_empty() {
+        if !entry.runtime_events_enabled || messages.is_empty() {
             return;
         }
         let sid = session_id.map(str::to_owned);
@@ -394,7 +394,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
                 json!({
                     "type": api_type,
                     "args": args,
-                    "executionContextId": target.context_id,
+                    "executionContextId": entry.context_id,
                     "timestamp": ts,
                 }),
                 sid.clone(),
@@ -408,7 +408,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         session_id: Option<&str>,
         events: &mut Vec<CdpEvent>,
     ) {
-        let Some(page) = self.targets[idx].page.as_mut() else {
+        let Some(page) = self.targets[idx].target.page_mut() else {
             return;
         };
         let drained = page.drain_lifecycle_events().unwrap_or_default();

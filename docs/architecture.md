@@ -21,6 +21,7 @@ snowkite/
 | クレート | 役割 |
 | --- | --- |
 | [`snowkite-cdp`](../crates/snowkite-cdp/) | Chrome DevTools Protocol のセッションと各ドメインのコマンドを処理します。`server` 機能で WebSocket サーバーと `/json/version` を提供します。 |
+| [`snowkite-control`](../crates/snowkite-control/) | ページ遷移をまたいで操作対象の ID を維持し、ドキュメントを入れ替えます。 |
 | [`snowkite-runtime`](../crates/snowkite-runtime/) | HTTP ナビゲーション、Cookie の適用、ページスクリプトの実行、イベントループを組み立てます。 |
 | [`snowkite-v8`](../crates/snowkite-v8/) | V8 の JavaScript 実行環境を管理し、JavaScript から Kitesurf コアの DOM を操作するための橋渡しを提供します。 |
 | [`snowkite-io`](../crates/snowkite-io/) | HTTP トランスポートと時計のトレイト、および入出力に使う型を定義します。 |
@@ -28,7 +29,7 @@ snowkite/
 | [`snowkite-state`](../crates/snowkite-state/) | `StateProvider` のトレイトと、Cookie・Web Storage の型を定義します。 |
 | [`snowkite-state-std`](../crates/snowkite-state-std/) | メモリとローカルファイルシステムを使う `StateProvider` を実装します。 |
 
-ブラウザ実装の主な依存は `snowkite-cdp` → `snowkite-runtime` → `snowkite-v8` → `kitesurf-core` です。ランタイムは HTTP・時計・状態を `snowkite-io` と `snowkite-state` のトレイト経由で扱います。`-std` クレートはそれぞれのトレイトを実装し、テストランナーなどの呼び出し側が組み合わせます。
+ブラウザ実装の主な依存は `snowkite-cdp` → `snowkite-control` → `snowkite-runtime` → `snowkite-v8` → `kitesurf-core` です。ランタイムは HTTP・時計・状態を `snowkite-io` と `snowkite-state` のトレイト経由で扱います。`-std` クレートはそれぞれのトレイトを実装し、テストランナーなどの呼び出し側が組み合わせます。
 
 ## 実装の選び方
 
