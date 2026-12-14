@@ -1,0 +1,23 @@
+{
+  "name": "@snowkite/vitest-pool",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "vitest": "4.1.9"
+  },
+  "dependencies": {
+    "@vitest/runner": "4.1.9",
+    "abort-controller": "^3.0.0",
+    "birpc": "^2.9.0",
+    "esbuild": "0.27.7",
+    "flatted": "^3.6.1"
+  },
+  "devDependencies": {
+    "vitest": "4.1.9"
+  }
+}

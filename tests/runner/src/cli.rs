@@ -24,6 +24,9 @@ pub enum Command {
     /// Run upstream Web Platform Tests (WPT) in-process against Snowkite's runtime.
     Wpt(WptArgs),
 
+    /// Execute a bundled test file from stdin in a fresh Snowkite page.
+    Vitest,
+
     /// Merge sharded JSON reports and render a Markdown/JSON summary.
     Summarize(SummarizeArgs),
 }
