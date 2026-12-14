@@ -3670,6 +3670,7 @@ dependencies = [
  "snowkite-runtime",
  "snowkite-state",
  "snowkite-state-std",
+ "snowkite-transport",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "url",
@@ -3749,6 +3750,13 @@ dependencies = [
  "tokio",
  "toml 0.8.23",
  "url",
+]
+
+[[package]]
+name = "snowkite-transport"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

@@ -1,0 +1,12 @@
+[package]
+name = "snowkite-transport"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Duplex message ports for Snowkite clients and protocols."
+
+[dependencies]
+tokio = { version = "1", features = ["sync"] }
+
+[lints]
+workspace = true

@@ -20,6 +20,10 @@ mod runtime;
 mod server;
 mod storage;
 mod target;
+#[cfg(feature = "transport")]
+mod transport;
+#[cfg(feature = "transport")]
+pub use transport::spawn_cdp;
 
 pub use connection::CdpConnection;
 pub use protocol::{CdpError, CdpEvent, CdpEventName, CdpOutgoing, CdpRequest, CdpResponse};
