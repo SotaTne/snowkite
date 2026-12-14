@@ -5,16 +5,17 @@ use std::time::Duration;
 
 use snowkite_state::{StateProvider, StorageKind};
 use snowkite_v8::{
-    DomHandle, InitialPageState, JsCallArg, JsRuntime, JsStorageOp, JsValue, PageLifecycleEvent,
+    DomHandle, InitialPageState, JsCallArg, JsRuntime, JsStorageOp, JsValue, PageHooks,
+    PageLifecycleEvent,
 };
 use url::Url;
 
 use crate::console::ConsoleMessage;
 use crate::cookies::{apply_document_cookie_write, document_cookie_string};
 use crate::error::RuntimeResult;
+use crate::execution_thread::ExecutionThread;
 use crate::fetch::{FetchRequest, FetchResponse};
-use crate::host::PageHost;
-use crate::page_thread::{PageCore, PageThread};
+use crate::host::{PageHost, PageHostHandle};
 use crate::scripts::{scan_classic_scripts, ScriptSource};
 
 const DEFAULT_MAX_TIMER_TASKS: usize = 10_000;
@@ -25,7 +26,21 @@ const DEFAULT_MAX_TIMER_TASKS: usize = 10_000;
 /// be open at once and used or dropped in any order.
 pub struct Page {
     url: Url,
-    thread: PageThread,
+    thread: ExecutionThread<PageCore>,
+}
+
+/// Page state that lives on the page thread alongside its isolate.
+struct PageCore {
+    runtime: JsRuntime,
+    host: PageHostHandle,
+}
+
+impl PageCore {
+    fn hooks(&mut self) -> PageHooks<'_> {
+        self.runtime
+            .hooks()
+            .expect("Page boots the DOM shim before construction")
+    }
 }
 
 impl Page {
@@ -74,7 +89,7 @@ impl Page {
     ) -> RuntimeResult<(Self, String)> {
         let initial_page_state = Self::initial_page_state(&url, state)?;
         let content_type = content_type.to_owned();
-        let (thread, html) = PageThread::spawn(move || {
+        let (thread, html) = ExecutionThread::spawn(move || {
             let host = PageHost::new_handle();
             let (runtime, html) = JsRuntime::with_html_bytes(
                 bytes,
@@ -110,7 +125,7 @@ impl Page {
     ) -> RuntimeResult<Self> {
         let html = html.to_owned();
         let base_url = url.to_string();
-        let (thread, ()) = PageThread::spawn(move || {
+        let (thread, ()) = ExecutionThread::spawn(move || {
             let dom = DomHandle::new(&html, &base_url);
             let host = PageHost::new_handle();
             let runtime = JsRuntime::with_dom_shim(dom, &initial_page_state, host.clone())?;

@@ -1,54 +1,37 @@
-//! Dedicated OS thread owning one page's V8 isolate.
+//! Dedicated OS thread owning one V8 isolate.
 //!
 //! `v8::OwnedIsolate` enters its thread when created and exits when dropped,
 //! so a thread can only use the isolate it created last and must drop
-//! isolates in reverse creation order. Giving every page its own thread keeps
-//! one isolate per thread, so pages can be used and closed in any order.
+//! isolates in reverse creation order. One isolate per thread lets callers use
+//! and close independent runtimes in any order.
 
 use std::cell::Cell;
 use std::panic::resume_unwind;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
-use snowkite_v8::{JsRuntime, PageHooks};
-
 use crate::error::RuntimeResult;
-use crate::host::PageHostHandle;
 
-/// Page state that lives on the page thread alongside its isolate.
-pub(crate) struct PageCore {
-    pub(crate) runtime: JsRuntime,
-    pub(crate) host: PageHostHandle,
-}
+type Task<C> = Box<dyn FnOnce(&mut C) + Send>;
 
-impl PageCore {
-    pub(crate) fn hooks(&mut self) -> PageHooks<'_> {
-        self.runtime
-            .hooks()
-            .expect("Page boots the DOM shim before construction")
-    }
-}
-
-type Task = Box<dyn FnOnce(&mut PageCore) + Send>;
-
-/// Handle to the thread running one [`PageCore`].
-pub(crate) struct PageThread {
-    tasks: Option<mpsc::Sender<Task>>,
+/// Handle to the thread running one isolate and its state.
+pub(crate) struct ExecutionThread<C> {
+    tasks: Option<mpsc::Sender<Task<C>>>,
     handle: Cell<Option<JoinHandle<()>>>,
 }
 
-impl PageThread {
-    /// Start a page thread, build its [`PageCore`] there, and return `init`'s
+impl<C: 'static> ExecutionThread<C> {
+    /// Start an execution thread, build its state there, and return `init`'s
     /// extra output to the caller.
     pub(crate) fn spawn<R, F>(init: F) -> RuntimeResult<(Self, R)>
     where
         R: Send + 'static,
-        F: FnOnce() -> RuntimeResult<(PageCore, R)> + Send + 'static,
+        F: FnOnce() -> RuntimeResult<(C, R)> + Send + 'static,
     {
-        let (task_tx, task_rx) = mpsc::channel::<Task>();
+        let (task_tx, task_rx) = mpsc::channel::<Task<C>>();
         let (init_tx, init_rx) = mpsc::sync_channel(1);
         let handle = thread::Builder::new()
-            .name("snowkite-page".into())
+            .name("snowkite-execution".into())
             .spawn(move || {
                 let mut core = match init() {
                     Ok((core, output)) => {
@@ -64,7 +47,7 @@ impl PageThread {
                     task(&mut core);
                 }
             })
-            .expect("failed to spawn page thread");
+            .expect("failed to spawn execution thread");
 
         let thread = Self {
             tasks: Some(task_tx),
@@ -77,14 +60,14 @@ impl PageThread {
         }
     }
 
-    /// Run `f` on the page thread and wait for its result.
+    /// Run `f` on the execution thread and wait for its result.
     pub(crate) fn call<R, F>(&self, f: F) -> R
     where
         R: Send + 'static,
-        F: FnOnce(&mut PageCore) -> R + Send + 'static,
+        F: FnOnce(&mut C) -> R + Send + 'static,
     {
         let (result_tx, result_rx) = mpsc::sync_channel(1);
-        let task: Task = Box::new(move |core| {
+        let task: Task<C> = Box::new(move |core| {
             let _ = result_tx.send(f(core));
         });
         let sent = self
@@ -99,21 +82,46 @@ impl PageThread {
         self.propagate_panic()
     }
 
-    /// Re-raise the page thread's panic on the calling thread.
+    /// Re-raise the execution thread's panic on the calling thread.
     fn propagate_panic(&self) -> ! {
         match self.handle.take().map(JoinHandle::join) {
             Some(Err(payload)) => resume_unwind(payload),
-            _ => panic!("page thread stopped unexpectedly"),
+            _ => panic!("execution thread stopped unexpectedly"),
         }
     }
 }
 
-impl Drop for PageThread {
+impl<C> Drop for ExecutionThread<C> {
     fn drop(&mut self) {
         // Closing the task channel ends the thread, which drops the isolate there.
         drop(self.tasks.take());
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    #[test]
+    fn non_send_state_is_created_used_and_dropped_on_the_execution_thread() {
+        struct State(mpsc::Sender<thread::ThreadId>);
+        impl Drop for State {
+            fn drop(&mut self) {
+                self.0.send(thread::current().id()).unwrap();
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let (executor, owner) =
+            ExecutionThread::spawn(move || Ok((Rc::new(State(tx)), thread::current().id())))
+                .unwrap();
+        assert_ne!(owner, thread::current().id());
+        assert_eq!(owner, executor.call(|_| thread::current().id()));
+        drop(executor);
+        assert_eq!(owner, rx.try_recv().unwrap());
     }
 }
