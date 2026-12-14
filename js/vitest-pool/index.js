@@ -3,7 +3,10 @@ import { createBirpc } from "birpc";
 import { bundle } from "./bundle.js";
 import { runPage } from "./transport.js";
 
-export function snowkitePool({ binary = "snowkite-test-runner", timeout = 30000 } = {}) {
+export function snowkitePool({ binary, timeout = 30000 }) {
+  if (typeof binary !== "string" || !binary.trim()) {
+    throw new TypeError("snowkitePool requires a non-empty binary path");
+  }
   return {
     name: "snowkite",
     createPoolWorker: () => new SnowkiteWorker(binary, timeout),

@@ -18,7 +18,7 @@ pnpm --dir js/vitest-pool test
 
 テストだけを変更した場合は最後のコマンドで再実行できます。
 DOM shim の変更後はバンドルとランナーを再ビルドしてください。
-別の実行ファイルを使う場合は [設定例](./vitest.config.js) の `binary` を変更します。
+[設定例](./vitest.config.js) のように、`binary` に実行ファイルのパスまたはコマンド名を指定してください。
 
 ```ts
 import { expect, test } from "vitest";
