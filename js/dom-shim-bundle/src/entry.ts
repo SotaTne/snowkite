@@ -1,3 +1,4 @@
+import "./text-encoder.ts";
 import "./web-globals.ts";
 import "./text-decoder.ts";
 import { buildDocument, decodeHtmlBytes } from "../../../vendor/dom-shim/src/index.ts";

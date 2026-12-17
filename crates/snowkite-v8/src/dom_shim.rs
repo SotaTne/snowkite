@@ -83,6 +83,60 @@ mod tests {
     use crate::{DomHandle, JsRuntime};
 
     #[test]
+    fn text_encoder_writes_complete_scalars_and_counts_utf16_units() {
+        let state = InitialPageState::for_url("https://example.test/");
+        let dom = DomHandle::new("<p>Ready</p>", &state.page_url);
+        let mut runtime = JsRuntime::with_dom_shim(dom, &state, test_host()).unwrap();
+        assert_eq!(
+            runtime
+                .eval_to_string(
+                    r#"
+                const encoder = new TextEncoder();
+                const bytes = new Uint8Array(7).fill(42);
+                const partial = encoder.encodeInto("a😀", bytes.subarray(1, 5));
+                const full = encoder.encodeInto("😀x", bytes.subarray(2, 6));
+                const detached = new Uint8Array(3);
+                detached.buffer.transfer();
+                const empty = encoder.encodeInto("x", detached);
+                [
+                    partial.read, partial.written, full.read, full.written, bytes,
+                    encoder.encode("\ud800A\udc00"), empty.read, empty.written,
+                ].join("|")
+            "#
+                )
+                .unwrap(),
+            "1|1|2|4|42,97,240,159,152,128,42|239,191,189,65,239,191,189|0|0"
+        );
+    }
+
+    #[test]
+    fn text_encoder_checks_the_receiver_and_destination_brand() {
+        let state = InitialPageState::for_url("https://example.test/");
+        let dom = DomHandle::new("<p>Ready</p>", &state.page_url);
+        let mut runtime = JsRuntime::with_dom_shim(dom, &state, test_host()).unwrap();
+        assert_eq!(
+            runtime
+                .eval_to_string(
+                    r#"
+                const encoder = new TextEncoder();
+                const fake = new Int8Array(4);
+                Object.defineProperty(fake, Symbol.toStringTag, { value: "Uint8Array" });
+                [
+                    () => encoder.encode.call({}),
+                    () => encoder.encodeInto.call({}, "", new Uint8Array()),
+                    () => encoder.encodeInto("", fake),
+                    () => encoder.encode(Symbol()),
+                ].every(fn => {
+                    try { fn(); return false; } catch (error) { return error instanceof TypeError; }
+                })
+            "#
+                )
+                .unwrap(),
+            "true"
+        );
+    }
+
+    #[test]
     fn url_search_params_tolerate_malformed_escapes_and_utf8() {
         let state = InitialPageState::for_url("https://example.test/");
         let dom = DomHandle::new("<p>Ready</p>", &state.page_url);

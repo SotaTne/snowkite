@@ -17,37 +17,6 @@ if (typeof g.performance !== "object" || g.performance === null) {
   };
 }
 
-if (typeof g.TextEncoder !== "function") {
-  class SimpleTextEncoder {
-    readonly encoding = "utf-8";
-    encode(input = ""): Uint8Array {
-      const str = String(input);
-      const out: number[] = [];
-      for (let i = 0; i < str.length; i++) {
-        let code = str.charCodeAt(i);
-        if (code < 0x80) {
-          out.push(code);
-        } else if (code < 0x800) {
-          out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-        } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
-          const next = str.charCodeAt(++i);
-          code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
-          out.push(
-            0xf0 | (code >> 18),
-            0x80 | ((code >> 12) & 0x3f),
-            0x80 | ((code >> 6) & 0x3f),
-            0x80 | (code & 0x3f),
-          );
-        } else {
-          out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-        }
-      }
-      return new Uint8Array(out);
-    }
-  }
-  g.TextEncoder = SimpleTextEncoder;
-}
-
 if (typeof g.URLSearchParams !== "function") {
   function decodeFormComponent(value: string): string {
     const input = value.replace(/\+/g, " ");
