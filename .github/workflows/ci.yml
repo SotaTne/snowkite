@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -46,7 +46,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: xtask
-          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format check
         run: cargo fmt --manifest-path xtask/Cargo.toml --check
@@ -89,7 +89,7 @@ jobs:
           workspaces: |
             .
             xtask
-          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # rusty_v8 stores librusty_v8.a in target/<profile>/build/gn_out (Cargo 1.100 layout),
       # which rust-cache prunes. Placed AFTER rust-cache so post-job saves gn_out BEFORE cleanup.

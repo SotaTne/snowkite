@@ -21,7 +21,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -62,7 +62,7 @@ jobs:
           workspaces: |
             .
             xtask
-          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Place AFTER rust-cache so post-job saves gn_out BEFORE rust-cache pruning.
       - name: Cache rusty_v8 static library (release-fast)
