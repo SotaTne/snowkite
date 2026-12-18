@@ -10,7 +10,7 @@ import {
   type HostCore,
   type InitialPageState,
 } from "./globals.ts";
-import type { InitHooks, PageHooks } from "./hooks.ts";
+import type { InitHooks } from "./hooks.ts";
 import { installIframes } from "./iframes.ts";
 import { installMatchMedia } from "./match-media.ts";
 import { configureTextDecoder, installTextDecoder, type TextDecoderHost } from "./text-decoder.ts";
@@ -61,7 +61,7 @@ export function createInitHooks(
     return decodeHtmlBytes(bytes, contentType);
   }
 
-  function initializePage(core: HostCore, initialPageState: InitialPageState): PageHooks {
+  function initializePage(core: HostCore, initialPageState: InitialPageState) {
     const global = globalThis as Record<string, unknown>;
     configureTextDecoder(core);
 
@@ -77,13 +77,14 @@ export function createInitHooks(
     const { fetchIframe, ...fetchHooks } = installFetch(ctx);
     installXmlHttpRequest(ctx);
     return {
-      drainCookieWrites: bag.drainCookieWrites,
-      setCookieString: bag.setCookieString,
-      ...installWebStorage(ctx),
-      ...installDocumentWrite(ctx),
-      ...installIframes(ctx, decodeHtmlBytes, fetchIframe),
-      ...installTimers(ctx),
-      ...fetchHooks,
+      page: {
+        drainCookieWrites: bag.drainCookieWrites,
+        setCookieString: bag.setCookieString,
+        ...installWebStorage(ctx),
+        ...installDocumentWrite(ctx),
+        ...installIframes(ctx, decodeHtmlBytes, fetchIframe),
+      },
+      tasks: { ...installTimers(ctx), ...fetchHooks },
     };
   }
 

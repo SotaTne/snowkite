@@ -81,7 +81,7 @@ macro_rules! declare_hooks {
     ) => {
         declare_hook_handles!($handles_vis $handles, $view; $($method as $js_name;)*);
 
-        // Every declared page hook needs a matching behavior check.
+        // Every declared hook needs a matching behavior check.
         #[cfg(test)]
         const ALL: &[tests::HookTest] = &[$(($js_name, tests::cases::$method)),*];
 
@@ -103,7 +103,9 @@ macro_rules! declare_hooks {
 
 mod init;
 mod page;
+mod task;
 
+pub(crate) use init::InitializedHooks;
 pub(crate) use init::{take_init_hooks, InitHooks, PageInitState};
-pub(crate) use page::PageHookHandles;
 pub use page::PageHooks;
+pub use task::TaskHooks;

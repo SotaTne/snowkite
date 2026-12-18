@@ -4,6 +4,34 @@ use crate::EvalError;
 
 use super::conv::{FromHookReturn, ToHookArg};
 use super::page::PageHookHandles;
+use super::task::TaskHookHandles;
+
+pub(crate) struct InitializedHooks {
+    pub page: PageHookHandles,
+    pub tasks: TaskHookHandles,
+}
+
+impl FromHookReturn for InitializedHooks {
+    fn from_hook_return<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+    ) -> Result<Self, EvalError> {
+        let object =
+            super::call::hook_object(scope, value, "InitializedHooks", &["page", "tasks"])?;
+        let mut group = |name: &str| {
+            let key = name.to_hook_arg(scope)?;
+            object
+                .get(scope, key)
+                .ok_or_else(|| EvalError::message(format!("missing {name} hooks")))
+        };
+        let page = group("page")?;
+        let tasks = group("tasks")?;
+        Ok(Self {
+            page: PageHookHandles::from_hook_return(scope, page)?,
+            tasks: TaskHookHandles::from_hook_return(scope, tasks)?,
+        })
+    }
+}
 
 const INIT_HOOKS_GLOBAL: &str = "__snowkiteInitHooks";
 
@@ -24,7 +52,7 @@ declare_hooks! {
             context: &mut V8Context,
             core: &v8::Global<v8::Object>,
             state: PageInitState<'_>,
-        ) -> Result<PageHookHandles, EvalError> as "initializePage";
+        ) -> Result<InitializedHooks, EvalError> as "initializePage";
     }
 }
 

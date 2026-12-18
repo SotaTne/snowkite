@@ -47,25 +47,5 @@ declare_hooks! {
             body: Vec<u8>,
         ) -> Result<(), EvalError> as "installIframeContent";
 
-        /// Invoke a scheduled timer callback by ID and flush V8 microtasks.
-        pub fn invoke_timer(
-            &mut self,
-            id: u32,
-            keep_callback: bool,
-        ) -> Result<(), EvalError> as "invokeTimer";
-
-        /// Resolve a pending fetch promise with response fields.
-        pub fn resolve_fetch(
-            &mut self,
-            id: u32,
-            status: u16,
-            status_text: &str,
-            url: &str,
-            headers: &[(String, String)],
-            body: Vec<u8>,
-        ) -> Result<(), EvalError> as "resolveFetch";
-
-        /// Reject a pending fetch promise with a TypeError.
-        pub fn reject_fetch(&mut self, id: u32, error: &str) -> Result<(), EvalError> as "rejectFetch";
     }
 }

@@ -93,42 +93,4 @@ test_hooks! {
         assert_eq!(runtime.eval_to_string("result").unwrap(), "あ|Shift_JIS");
     }
 
-    fn invoke_timer(runtime: &mut PageRuntime) {
-        let id = runtime
-            .eval_to_string("setTimeout(() => { globalThis.timerResult = 'fired'; }, 0)")
-            .unwrap()
-            .parse()
-            .unwrap();
-        runtime.hooks().invoke_timer(id, false).unwrap();
-        assert_eq!(runtime.eval_to_string("timerResult").unwrap(), "fired");
-    }
-
-    fn resolve_fetch(runtime: &mut PageRuntime) {
-        runtime
-            .eval_to_string("fetch('/hook').then(r => r.text()).then(body => { globalThis.fetchBody = body; }); void 0")
-            .unwrap();
-        // The test host assigns request ID zero to this page's only fetch.
-        runtime
-            .hooks()
-            .resolve_fetch(
-                0,
-                200,
-                "OK",
-                "https://example.test/hook",
-                &[],
-                b"ready".to_vec(),
-            )
-            .unwrap();
-        assert_eq!(runtime.eval_to_string("fetchBody").unwrap(), "ready");
-    }
-
-    fn reject_fetch(runtime: &mut PageRuntime) {
-        runtime
-            .eval_to_string(
-                "fetch('/hook').catch(error => { globalThis.fetchError = error.message; }); void 0",
-            )
-            .unwrap();
-        runtime.hooks().reject_fetch(0, "offline").unwrap();
-        assert_eq!(runtime.eval_to_string("fetchError").unwrap(), "offline");
-    }
 }

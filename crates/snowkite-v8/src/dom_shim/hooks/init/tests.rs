@@ -68,10 +68,9 @@ fn detaches_init_hooks_before_use_and_checks_the_returned_page_hooks() {
             },
             initializePage() {
                 return {
-                    drainCookieWrites() {}, setCookieString() {}, drainStorageOps() {},
-                    drainLifecycleEvents() {}, staticIframeUrls() {}, installIframeContent() {},
-                    invokeTimer: null, resolveFetch() {},
-                    rejectFetch() {},
+                    page: { drainCookieWrites() {}, setCookieString() {}, drainStorageOps() {},
+                    drainLifecycleEvents() {}, staticIframeUrls() {}, installIframeContent() {} },
+                    tasks: { invokeTimer: null, resolveFetch() {}, rejectFetch() {} },
                 };
             },
         };"#,
@@ -101,5 +100,5 @@ fn detaches_init_hooks_before_use_and_checks_the_returned_page_hooks() {
         .unwrap();
     assert!(error
         .to_string()
-        .contains("PageHooks.invokeTimer must be a function"));
+        .contains("TaskHooks.invokeTimer must be a function"));
 }
