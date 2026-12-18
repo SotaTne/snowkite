@@ -4,10 +4,10 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 use serde_json::json;
+use snowkite_control::PageTarget;
 use snowkite_io::{Clock, HttpTransport};
-use snowkite_runtime::{run_until_idle, Browser, EventLoopOptions, Page};
+use snowkite_runtime::{Browser, EventLoopOptions, Page};
 use snowkite_state::StateProvider;
-use url::Url;
 
 use crate::browser::{self, BrowserMethod};
 use crate::emulation::{self, EmulationMethod};
@@ -20,8 +20,6 @@ use crate::protocol::{
 use crate::runtime::RuntimeMethod;
 use crate::storage::StorageMethod;
 use crate::target::TargetMethod;
-
-pub(crate) const ABOUT_BLANK: &str = "about:blank";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CdpMethod {
@@ -98,11 +96,11 @@ pub(crate) struct ExecutionContextDescription<'a> {
 }
 
 pub(crate) struct TargetEntry {
-    pub(crate) target_id: String,
+    pub(crate) target: PageTarget,
     pub(crate) frame_id: String,
     pub(crate) loader_id: String,
     pub(crate) context_id: u64,
-    pub(crate) page: Option<Page>,
+
     pub(crate) page_events_enabled: bool,
     pub(crate) lifecycle_events_enabled: bool,
     pub(crate) runtime_events_enabled: bool,
@@ -111,30 +109,23 @@ pub(crate) struct TargetEntry {
 }
 
 impl TargetEntry {
-    fn url_str(&self) -> &str {
-        self.page
-            .as_ref()
-            .map(|p| p.url().as_str())
-            .unwrap_or(ABOUT_BLANK)
-    }
-
     fn origin_str(&self) -> String {
-        self.page
-            .as_ref()
+        self.target
+            .page()
             .map(|p| p.url().origin().ascii_serialization())
             .unwrap_or_else(|| "null".to_string())
     }
 
     fn title_str(&self) -> String {
-        self.page.as_ref().map(Page::title).unwrap_or_default()
+        self.target.page().map(Page::title).unwrap_or_default()
     }
 
     pub(crate) fn target_info(&self, attached: bool) -> TargetInfo<'_> {
         TargetInfo {
-            target_id: &self.target_id,
+            target_id: self.target.id(),
             kind: "page",
             title: self.title_str(),
-            url: self.url_str(),
+            url: self.target.url(),
             attached,
             can_access_opener: false,
             browser_context_id: "default",
@@ -145,7 +136,7 @@ impl TargetEntry {
         FrameInfo {
             id: &self.frame_id,
             loader_id: &self.loader_id,
-            url: self.url_str(),
+            url: self.target.url(),
             security_origin: self.origin_str(),
             mime_type: "text/html",
         }
@@ -288,7 +279,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             .ok_or_else(|| CdpError::server(format!("unknown sessionId `{sid}`")))?;
         self.targets
             .iter()
-            .position(|t| &t.target_id == target_id)
+            .position(|t| t.target.id() == target_id)
             .ok_or_else(|| CdpError::server(format!("target `{target_id}` closed")))
     }
 
@@ -300,7 +291,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let idx = self
             .targets
             .iter()
-            .position(|t| t.target_id == target_id)
+            .position(|t| t.target.id() == target_id)
             .ok_or_else(|| CdpError::server(format!("unknown targetId `{target_id}`")))?;
         let session_id = format!("session-{}", self.alloc_id());
         self.sessions
@@ -316,49 +307,6 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             None,
         ));
         Ok(session_id)
-    }
-
-    pub(crate) async fn load_page(&mut self, raw_url: &str) -> Result<Page, CdpError> {
-        if raw_url == ABOUT_BLANK {
-            let blank = Url::parse(ABOUT_BLANK).expect("valid about:blank URL");
-            return Page::load_with_state(
-                blank,
-                "<!doctype html><html><body></body></html>",
-                self.browser.state(),
-            )
-            .map_err(|e| CdpError::server(e.to_string()));
-        }
-        let mut page = self
-            .browser
-            .goto(raw_url)
-            .await
-            .map_err(|e| CdpError::server(e.to_string()))?;
-        run_until_idle(
-            &mut self.browser,
-            &self.clock,
-            &mut page,
-            self.event_loop_options,
-        )
-        .await
-        .map_err(|e| CdpError::server(e.to_string()))?;
-        Ok(page)
-    }
-
-    pub(crate) async fn load_html(&mut self, base_url: &str, html: &str) -> Result<Page, CdpError> {
-        let mut page = self
-            .browser
-            .load_html(base_url, html)
-            .await
-            .map_err(|e| CdpError::server(e.to_string()))?;
-        run_until_idle(
-            &mut self.browser,
-            &self.clock,
-            &mut page,
-            self.event_loop_options,
-        )
-        .await
-        .map_err(|e| CdpError::server(e.to_string()))?;
-        Ok(page)
     }
 }
 
@@ -697,6 +645,19 @@ mod tests {
         // The first page's isolate is used after the second one was created.
         assert_eq!(title_of(&mut cdp, 10, &pages[0].1).await, "first");
         assert_eq!(title_of(&mut cdp, 11, &pages[1].1).await, "second");
+
+        let (navigated, _) = send_cmd(
+            &mut cdp,
+            12,
+            Some(&pages[0].1),
+            "Page.navigate",
+            json!({"url":"https://pages.test/replaced"}),
+        )
+        .await;
+        assert!(navigated.error.is_none());
+        assert_eq!(cdp.targets[0].target.id(), pages[0].0);
+        assert_eq!(title_of(&mut cdp, 13, &pages[0].1).await, "replaced");
+        assert_eq!(title_of(&mut cdp, 14, &pages[1].1).await, "second");
 
         // Closing the first page drops its isolate before the newer one.
         let (closed, _) = send_cmd(

@@ -5,8 +5,9 @@ use serde_json::{json, Value};
 use snowkite_io::{Clock, HttpTransport};
 use snowkite_state::StateProvider;
 
-use crate::connection::{CdpConnection, TargetEntry, ABOUT_BLANK};
+use crate::connection::{CdpConnection, TargetEntry};
 use crate::protocol::{parse_params, CdpError, CdpEvent, CdpEventName};
+use snowkite_control::{load_page, PageTarget, ABOUT_BLANK};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetMethod {
@@ -130,7 +131,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
 
     fn cmd_target_get_target_info(&self, target_id: Option<&str>) -> Value {
         if let Some(tid) = target_id {
-            if let Some(target) = self.targets.iter().find(|t| t.target_id == tid) {
+            if let Some(target) = self.targets.iter().find(|t| t.target.id() == tid) {
                 return json!({ "targetInfo": target.target_info(self.target_attached(tid)) });
             }
         }
@@ -150,7 +151,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let infos: Vec<_> = self
             .targets
             .iter()
-            .map(|t| t.target_info(self.target_attached(&t.target_id)))
+            .map(|t| t.target_info(self.target_attached(t.target.id())))
             .collect();
         json!({ "targetInfos": infos })
     }
@@ -161,16 +162,23 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         events: &mut Vec<CdpEvent>,
     ) -> Result<Value, CdpError> {
         let raw_url = url.filter(|s| !s.is_empty()).unwrap_or(ABOUT_BLANK);
-        let page = self.load_page(raw_url).await?;
+        let page = load_page(
+            &mut self.browser,
+            &self.clock,
+            self.event_loop_options,
+            raw_url,
+        )
+        .await
+        .map_err(|err| CdpError::server(err.to_string()))?;
 
         let seq = self.alloc_id();
         let target_id = format!("target-{seq}");
         let entry = TargetEntry {
-            target_id: target_id.clone(),
+            target: PageTarget::new(target_id.clone(), page),
             frame_id: target_id.clone(),
             loader_id: format!("loader-{seq}"),
             context_id: self.alloc_id(),
-            page: Some(page),
+
             page_events_enabled: false,
             lifecycle_events_enabled: false,
             runtime_events_enabled: false,
@@ -193,7 +201,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
     }
 
     fn cmd_target_close(&mut self, target_id: &str, events: &mut Vec<CdpEvent>) -> Value {
-        let Some(pos) = self.targets.iter().position(|t| t.target_id == target_id) else {
+        let Some(pos) = self.targets.iter().position(|t| t.target.id() == target_id) else {
             return json!({ "success": false });
         };
         self.targets.remove(pos);
@@ -225,11 +233,11 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
     fn cmd_target_set_discover(&mut self, discover: bool, events: &mut Vec<CdpEvent>) -> Value {
         self.discover_targets = discover;
         if discover {
-            for target in &self.targets {
-                let attached = self.target_attached(&target.target_id);
+            for entry in &self.targets {
+                let attached = self.target_attached(entry.target.id());
                 events.push(CdpEvent::new(
                     CdpEventName::TargetCreated,
-                    json!({ "targetInfo": target.target_info(attached) }),
+                    json!({ "targetInfo": entry.target_info(attached) }),
                     None,
                 ));
             }
@@ -247,8 +255,8 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
             let unattached: Vec<String> = self
                 .targets
                 .iter()
-                .filter(|t| !self.target_attached(&t.target_id))
-                .map(|t| t.target_id.clone())
+                .filter(|t| !self.target_attached(t.target.id()))
+                .map(|t| t.target.id().to_owned())
                 .collect();
             for tid in unattached {
                 let _ = self.attach_target_internal(&tid, events);

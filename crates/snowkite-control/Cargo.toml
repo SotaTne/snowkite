@@ -1,0 +1,15 @@
+[package]
+name = "snowkite-control"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Protocol-independent page targets for Snowkite."
+
+[dependencies]
+snowkite-io = { path = "../snowkite-io" }
+snowkite-runtime = { path = "../snowkite-runtime" }
+snowkite-state = { path = "../snowkite-state" }
+url = "2"
+
+[lints]
+workspace = true

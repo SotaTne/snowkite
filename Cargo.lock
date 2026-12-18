@@ -3664,6 +3664,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "snowkite-control",
  "snowkite-io",
  "snowkite-io-std",
  "snowkite-runtime",
@@ -3671,6 +3672,16 @@ dependencies = [
  "snowkite-state-std",
  "tokio",
  "tokio-tungstenite 0.26.2",
+ "url",
+]
+
+[[package]]
+name = "snowkite-control"
+version = "0.1.0"
+dependencies = [
+ "snowkite-io",
+ "snowkite-runtime",
+ "snowkite-state",
  "url",
 ]
 

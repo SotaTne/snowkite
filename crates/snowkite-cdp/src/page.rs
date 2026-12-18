@@ -188,11 +188,12 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
     ) -> Result<Value, CdpError> {
         let idx = self.resolve_target_idx(session_id)?;
 
-        // Drop the previous V8 OwnedIsolate before creating the next one on the same thread.
-        self.targets[idx].page = None;
-        let new_page = self.load_page(url).await?;
-        let (frame_id, loader_id) =
-            self.replace_target_page(idx, session_id, new_page, true, events);
+        self.targets[idx]
+            .target
+            .navigate(&mut self.browser, &self.clock, self.event_loop_options, url)
+            .await
+            .map_err(|err| CdpError::server(err.to_string()))?;
+        let (frame_id, loader_id) = self.document_changed(idx, session_id, true, events);
 
         Ok(json!({
             "frameId": frame_id,
@@ -213,25 +214,25 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
                 return Err(CdpError::server(format!("unknown frameId `{fid}`")));
             }
         }
-        let base_url = self.targets[idx]
-            .page
-            .as_ref()
-            .map(|p| p.url().as_str().to_string())
-            .unwrap_or_else(|| crate::connection::ABOUT_BLANK.to_string());
-
-        // Drop the previous V8 OwnedIsolate before creating the next one on the same thread.
-        self.targets[idx].page = None;
-        let new_page = self.load_html(&base_url, html).await?;
-        self.replace_target_page(idx, session_id, new_page, false, events);
+        self.targets[idx]
+            .target
+            .set_content(
+                &mut self.browser,
+                &self.clock,
+                self.event_loop_options,
+                html,
+            )
+            .await
+            .map_err(|err| CdpError::server(err.to_string()))?;
+        self.document_changed(idx, session_id, false, events);
 
         Ok(json!({}))
     }
 
-    fn replace_target_page(
+    fn document_changed(
         &mut self,
         idx: usize,
         session_id: Option<&str>,
-        new_page: snowkite_runtime::Page,
         emit_frame_navigated: bool,
         events: &mut Vec<CdpEvent>,
     ) -> (String, String) {
@@ -250,7 +251,7 @@ impl<S: StateProvider, T: HttpTransport, C: Clock> CdpConnection<S, T, C> {
         let target = &mut self.targets[idx];
         let old_context_id = target.context_id;
         let old_worlds = std::mem::replace(&mut target.utility_worlds, new_worlds);
-        target.page = Some(new_page);
+
         target.loader_id = new_loader_id.clone();
         target.context_id = new_context_id;
 
