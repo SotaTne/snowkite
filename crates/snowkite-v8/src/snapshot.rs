@@ -141,8 +141,7 @@ mod tests {
 
         for i in 0..3 {
             handles.push(std::thread::spawn(move || {
-                let dom = DomHandle::new("<p>default</p>", "https://default.test/");
-                let mut rt = JsRuntime::new(dom, test_host());
+                let mut rt = JsRuntime::new(test_host());
                 assert_eq!(
                     rt.eval_to_string(&format!("{i} + 10")).unwrap(),
                     (i + 10).to_string()

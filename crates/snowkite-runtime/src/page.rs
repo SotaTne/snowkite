@@ -1,12 +1,11 @@
-//! Single loaded browser page combining its URL with a V8 `JsRuntime` that
+//! Single loaded browser page combining its URL with a V8 `PageRuntime` that
 //! runs on the page's own thread.
 
 use std::time::Duration;
 
 use snowkite_state::{StateProvider, StorageKind};
 use snowkite_v8::{
-    DomHandle, InitialPageState, JsCallArg, JsRuntime, JsStorageOp, JsValue, PageHooks,
-    PageLifecycleEvent,
+    DomHandle, InitialPageState, JsCallArg, JsStorageOp, JsValue, PageLifecycleEvent, PageRuntime,
 };
 use url::Url;
 
@@ -29,18 +28,9 @@ pub struct Page {
     thread: ExecutionThread<PageCore>,
 }
 
-/// Page state that lives on the page thread alongside its isolate.
 struct PageCore {
-    runtime: JsRuntime,
+    runtime: PageRuntime,
     host: PageHostHandle,
-}
-
-impl PageCore {
-    fn hooks(&mut self) -> PageHooks<'_> {
-        self.runtime
-            .hooks()
-            .expect("Page boots the DOM shim before construction")
-    }
 }
 
 impl Page {
@@ -91,7 +81,7 @@ impl Page {
         let content_type = content_type.to_owned();
         let (thread, html) = ExecutionThread::spawn(move || {
             let host = PageHost::new_handle();
-            let (runtime, html) = JsRuntime::with_html_bytes(
+            let (runtime, html) = PageRuntime::with_html_bytes(
                 bytes,
                 &content_type,
                 &initial_page_state,
@@ -128,7 +118,7 @@ impl Page {
         let (thread, ()) = ExecutionThread::spawn(move || {
             let dom = DomHandle::new(&html, &base_url);
             let host = PageHost::new_handle();
-            let runtime = JsRuntime::with_dom_shim(dom, &initial_page_state, host.clone())?;
+            let runtime = PageRuntime::with_dom_shim(dom, &initial_page_state, host.clone())?;
             Ok((PageCore { runtime, host }, ()))
         })?;
         Ok(Self { url, thread })
@@ -142,7 +132,7 @@ impl Page {
     ) -> RuntimeResult<()> {
         let updated = document_cookie_string(state.cookies(), &self.url)?;
         self.thread
-            .call(move |core| core.hooks().set_cookie_string(&updated))?;
+            .call(move |core| core.runtime.hooks().set_cookie_string(&updated))?;
         Ok(())
     }
 
@@ -170,7 +160,7 @@ impl Page {
         let delta_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
         self.thread.call(move |core| {
             let timers = core.host.borrow().timers();
-            let mut hooks = core.hooks();
+            let mut hooks = core.runtime.hooks();
             Ok(crate::timers::advance(
                 &timers,
                 delta_ms,
@@ -195,7 +185,7 @@ impl Page {
     /// Resolve the page's pending `fetch()` promise `id` with `response`.
     pub(crate) fn resolve_fetch(&mut self, id: u32, response: FetchResponse) -> RuntimeResult<()> {
         self.thread.call(move |core| {
-            Ok(core.hooks().resolve_fetch(
+            Ok(core.runtime.hooks().resolve_fetch(
                 id,
                 response.status,
                 &response.status_text,
@@ -210,7 +200,7 @@ impl Page {
     pub(crate) fn reject_fetch(&mut self, id: u32, message: &str) -> RuntimeResult<()> {
         let message = message.to_owned();
         self.thread
-            .call(move |core| Ok(core.hooks().reject_fetch(id, &message)?))
+            .call(move |core| Ok(core.runtime.hooks().reject_fetch(id, &message)?))
     }
 
     /// Drain all `console.*` messages emitted by page scripts in FIFO order.
@@ -222,7 +212,7 @@ impl Page {
     /// Drain document lifecycle events recorded by the DOM shim.
     pub fn drain_lifecycle_events(&mut self) -> RuntimeResult<Vec<PageLifecycleEvent>> {
         self.thread
-            .call(|core| Ok(core.hooks().drain_lifecycle_events()?))
+            .call(|core| Ok(core.runtime.hooks().drain_lifecycle_events()?))
     }
 
     /// Flush queued JS `document.cookie`, `localStorage`, and `sessionStorage`
@@ -230,7 +220,7 @@ impl Page {
     pub fn sync_state<S: StateProvider>(&mut self, state: &mut S) -> RuntimeResult<()> {
         let cookie_writes = self
             .thread
-            .call(|core| core.hooks().drain_cookie_writes())?;
+            .call(|core| core.runtime.hooks().drain_cookie_writes())?;
         if !cookie_writes.is_empty() {
             for raw in cookie_writes {
                 apply_document_cookie_write(state.cookies_mut(), &raw, &self.url)?;
@@ -239,7 +229,9 @@ impl Page {
         }
 
         let origin = self.url.origin().ascii_serialization();
-        let storage_ops = self.thread.call(|core| core.hooks().drain_storage_ops())?;
+        let storage_ops = self
+            .thread
+            .call(|core| core.runtime.hooks().drain_storage_ops())?;
         for op in storage_ops {
             match op {
                 JsStorageOp::Set { kind, key, value } => {
@@ -314,7 +306,7 @@ impl Page {
 
     pub(crate) fn static_iframe_urls(&self) -> RuntimeResult<Vec<String>> {
         self.thread
-            .call(|core| Ok(core.hooks().static_iframe_urls()?))
+            .call(|core| Ok(core.runtime.hooks().static_iframe_urls()?))
     }
 
     pub(crate) fn install_iframe_content(
@@ -326,6 +318,7 @@ impl Page {
     ) -> RuntimeResult<()> {
         self.thread.call(move |core| {
             Ok(core
+                .runtime
                 .hooks()
                 .install_iframe_content(index, &url, &content_type, body)?)
         })

@@ -11,8 +11,7 @@ use std::rc::Rc;
 const MAX_UNCLAMPED_NESTING: u32 = 5;
 const MIN_NESTED_DELAY_MS: u64 = 4;
 
-/// Shared single-threaded handle stored on both [`crate::JsRuntime`] and the
-/// V8 isolate slot so host callbacks can register/cancel timers without `unsafe`.
+/// Shared by the host callbacks and the timer scheduler on the execution thread.
 pub(crate) type TimerQueueHandle = Rc<RefCell<TimerQueue>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -303,7 +302,7 @@ mod tests {
 
         assert_eq!(host.borrow().next_timer_delay_ms(), Some(0));
         let timers = host.borrow().timers();
-        let mut hooks = rt.hooks().unwrap();
+        let mut hooks = rt.hooks();
         let fired = advance(&timers, 50, 100, |due| {
             hooks.invoke_timer(due.id, due.keep_callback)
         })

@@ -1,105 +1,66 @@
-//! RAII V8 isolate/context ownership, scoped execution, and `dom-shim` bootstrap.
+//! JavaScript evaluation and isolate-local state.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
-use kitesurf_core::DomHandle;
-
-use crate::bridge::DomRegistryHandle;
-use crate::dom_shim::hooks::{take_init_hooks, PageHookHandles, PageHooks};
-use crate::dom_shim::initialize::{decode_html, initialize_page};
-use crate::dom_shim::InitialPageState;
 use crate::error::{extract_exception, promise_reject_callback, EvalError, UnhandledRejections};
 use crate::host_callbacks::HostCallbacksHandle;
 use crate::v8_context::V8Context;
 use crate::value::{JsCallArg, JsValue};
 
-/// One stateless V8 isolate bound to a `kitesurf_core::DomHandle`.
-pub struct JsRuntime {
+/// One V8 isolate with its environment-specific bindings.
+pub struct JsRuntime<B = ()> {
     // Drop all global handles before their V8 isolate.
-    page_hooks: Option<PageHookHandles>,
+    bindings: B,
     remote_objects: HashMap<u64, v8::Global<v8::Value>>,
     v8: V8Context,
-    dom: Rc<DomHandle>,
     unhandled_rejections: UnhandledRejections,
     next_object_id: u64,
 }
 
 impl JsRuntime {
-    /// Create a plain V8 isolate without the DOM shim for crate tests.
     #[cfg(test)]
-    pub(crate) fn new(dom: DomHandle, host: HostCallbacksHandle) -> Self {
+    pub(crate) fn new(host: HostCallbacksHandle) -> Self {
         Self::bind(
             V8Context::new(
                 v8::CreateParams::default(),
                 crate::snapshot_gate::SnapshotKey::Default,
             ),
-            dom,
             host,
+            |_| Ok(()),
         )
+        .unwrap()
     }
+}
 
-    /// Create a fresh stateless V8 isolate from the build-time `dom-shim`
-    /// Startup Snapshot with explicit [`InitialPageState`] and a caller-supplied
-    /// [`HostCallbacksHandle`].
-    pub fn with_dom_shim(
-        dom: DomHandle,
-        initial_page_state: &InitialPageState,
+impl<B> JsRuntime<B> {
+    pub(crate) fn bind(
+        mut v8: V8Context,
         host: HostCallbacksHandle,
+        initialize: impl FnOnce(&mut V8Context) -> Result<B, EvalError>,
     ) -> Result<Self, EvalError> {
-        let mut context = V8Context::from_dom_shim_snapshot();
-        let init = take_init_hooks(&mut context)?;
-        let mut runtime = Self::bind(context, dom, host);
-        runtime.page_hooks = Some(initialize_page(
-            &mut runtime.v8,
-            init,
-            initial_page_state,
-            "UTF-8",
-            None,
-        )?);
-        Ok(runtime)
-    }
-
-    /// Decode an HTTP document, then boot its DOM in the same V8 isolate.
-    pub fn with_html_bytes(
-        bytes: Vec<u8>,
-        content_type: &str,
-        state: &InitialPageState,
-        host: HostCallbacksHandle,
-    ) -> Result<(Self, String), EvalError> {
-        let mut context = V8Context::from_dom_shim_snapshot();
-        let init = take_init_hooks(&mut context)?;
-        let document = decode_html(&mut context, &init, bytes, content_type)?;
-        let dom = DomHandle::new(&document.html, &state.page_url);
-        let mut runtime = Self::bind(context, dom, host);
-        runtime.page_hooks = Some(initialize_page(
-            &mut runtime.v8,
-            init,
-            state,
-            &document.character_set,
-            document.decoder_core,
-        )?);
-        Ok((runtime, document.html))
-    }
-
-    fn bind(mut v8: V8Context, dom: DomHandle, host: HostCallbacksHandle) -> Self {
-        let dom = Rc::new(dom);
         let unhandled_rejections = UnhandledRejections::default();
 
         v8.enable_uncaught_stack_traces(10);
         v8.set_promise_reject_callback(promise_reject_callback);
-        v8.set_slot(DomRegistryHandle::new(&dom));
         v8.set_slot(unhandled_rejections.clone());
         v8.set_slot(host);
 
-        Self {
-            page_hooks: None,
+        Ok(Self {
+            bindings: initialize(&mut v8)?,
             remote_objects: HashMap::new(),
             v8,
-            dom,
             unhandled_rejections,
             next_object_id: 1,
-        }
+        })
+    }
+
+    pub(crate) fn bindings(&self) -> &B {
+        &self.bindings
+    }
+
+    /// Borrow the handles together with the context they belong to.
+    pub(crate) fn bound_context(&mut self) -> (&mut V8Context, &B) {
+        (&mut self.v8, &self.bindings)
     }
 
     /// Enter this runtime's V8 context inside a `TryCatch` scope, execute `f`,
@@ -111,17 +72,6 @@ impl JsRuntime {
         ) -> Result<T, EvalError>,
     ) -> Result<T, EvalError> {
         self.v8.with_scope(f)
-    }
-
-    /// Access the private page operations when this runtime booted the DOM shim.
-    pub fn hooks(&mut self) -> Option<PageHooks<'_>> {
-        let handles = self.page_hooks.as_ref()?;
-        Some(PageHooks::new(&mut self.v8, handles))
-    }
-
-    /// Borrow the underlying `kitesurf_core::DomHandle`.
-    pub fn dom(&self) -> &DomHandle {
-        &self.dom
     }
 
     /// Drain and return all unhandled Promise rejection messages recorded so far.
@@ -315,55 +265,9 @@ mod tests {
     use crate::host_callbacks::test_host;
 
     #[test]
-    fn eval_basic_js() {
-        let dom = DomHandle::new("<html><body>hello</body></html>", "https://example.com/");
-        let mut rt = JsRuntime::new(dom, test_host());
-        assert!(rt.hooks().is_none());
+    fn evaluates_javascript_without_a_document() {
+        let mut rt = JsRuntime::new(test_host());
+        assert_eq!(rt.eval_to_string("typeof document").unwrap(), "undefined");
         assert_eq!(rt.eval_to_string("1 + 2").unwrap(), "3");
-    }
-
-    fn dom_shim_runtime(url: &str) -> JsRuntime {
-        let state = InitialPageState::for_url(url);
-        let dom = DomHandle::new("<p></p>", &state.page_url);
-        JsRuntime::with_dom_shim(dom, &state, test_host()).unwrap()
-    }
-
-    #[test]
-    fn isolates_are_stateless_and_isolated() {
-        // Sequential sessions on the same thread: drop rt_a before creating rt_b.
-        {
-            let mut rt_a = dom_shim_runtime("https://a.example/");
-            rt_a.eval_to_string("globalThis.shared = 42").unwrap();
-            assert_eq!(rt_a.eval_to_string("globalThis.shared").unwrap(), "42");
-            assert_eq!(
-                rt_a.eval_to_string("document.URL").unwrap(),
-                "https://a.example/"
-            );
-        }
-        {
-            let mut rt_b = dom_shim_runtime("https://b.example/");
-            assert_eq!(
-                rt_b.eval_to_string("typeof globalThis.shared").unwrap(),
-                "undefined"
-            );
-            assert_eq!(
-                rt_b.eval_to_string("document.URL").unwrap(),
-                "https://b.example/"
-            );
-        }
-
-        // Concurrent sessions on separate threads.
-        let t1 = std::thread::spawn(|| {
-            let mut rt = dom_shim_runtime("https://t1.example/");
-            rt.eval_to_string("globalThis.tag = 't1'; document.URL + '|' + globalThis.tag")
-                .unwrap()
-        });
-        let t2 = std::thread::spawn(|| {
-            let mut rt = dom_shim_runtime("https://t2.example/");
-            rt.eval_to_string("typeof globalThis.tag + '|' + document.URL")
-                .unwrap()
-        });
-        assert_eq!(t1.join().unwrap(), "https://t1.example/|t1");
-        assert_eq!(t2.join().unwrap(), "undefined|https://t2.example/");
     }
 }

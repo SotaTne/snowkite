@@ -89,12 +89,11 @@ impl JsValue {
 #[cfg(test)]
 mod tests {
     use crate::host_callbacks::test_host;
-    use crate::{DomHandle, JsRuntime, JsValue};
+    use crate::{JsRuntime, JsValue};
 
     #[test]
     fn eval_extracts_typed_js_values_including_circular_objects() {
-        let dom = DomHandle::new("<html><body></body></html>", "https://val.test/");
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = JsRuntime::new(test_host());
 
         assert_eq!(rt.eval("undefined").unwrap(), JsValue::Undefined);
         assert_eq!(rt.eval("null").unwrap(), JsValue::Null);
@@ -118,8 +117,7 @@ mod tests {
 
     #[test]
     fn call_function_on_passes_retained_objects_json_args_and_awaits_promises() {
-        let dom = DomHandle::new("<html><body></body></html>", "https://call.test/");
-        let mut rt = JsRuntime::new(dom, test_host());
+        let mut rt = JsRuntime::new(test_host());
 
         let (_, obj_id) = rt
             .eval_with_object_id("({ base: 10, add(x) { return this.base + x; } })", true)
