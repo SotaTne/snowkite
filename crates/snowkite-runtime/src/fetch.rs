@@ -3,8 +3,7 @@
 //! JS `fetch()` allocates a monotonic request ID via `core.enqueueFetch(...)`
 //! and returns a `Promise<Response>`. The host event loop drains pending
 //! [`FetchRequest`]s, performs HTTP I/O asynchronously, and settles each
-//! promise through the page's `resolveFetch` / `rejectFetch` hooks
-//! (`Page::resolve_fetch` / `Page::reject_fetch`).
+//! promise through the runtime's `resolveFetch` / `rejectFetch` hooks.
 
 use std::collections::VecDeque;
 
@@ -139,7 +138,7 @@ mod tests {
             "https://api.test/app/index.html",
         );
         let initial_page_state = snowkite_v8::InitialPageState::for_url(dom.base_url());
-        let host = crate::host::PageHost::new_handle();
+        let host = crate::host::TaskHost::new_handle();
         let mut rt =
             snowkite_v8::JsRuntime::with_dom_shim(dom, &initial_page_state, host.clone()).unwrap();
 
@@ -262,7 +261,7 @@ mod tests {
         let dom =
             snowkite_v8::DomHandle::new("<html><body></body></html>", "https://headers.test/");
         let initial_page_state = snowkite_v8::InitialPageState::for_url(dom.base_url());
-        let host = crate::host::PageHost::new_handle();
+        let host = crate::host::TaskHost::new_handle();
         let mut rt = snowkite_v8::JsRuntime::with_dom_shim(dom, &initial_page_state, host).unwrap();
 
         let out = rt
@@ -287,7 +286,7 @@ mod tests {
         let dom =
             snowkite_v8::DomHandle::new("<html><body></body></html>", "https://xhr.test/app/");
         let initial_page_state = snowkite_v8::InitialPageState::for_url(dom.base_url());
-        let host = crate::host::PageHost::new_handle();
+        let host = crate::host::TaskHost::new_handle();
         let mut rt =
             snowkite_v8::JsRuntime::with_dom_shim(dom, &initial_page_state, host.clone()).unwrap();
 

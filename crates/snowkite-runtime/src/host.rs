@@ -1,4 +1,4 @@
-//! Per-page host callback implementation owning the browser task queues
+//! Per-execution host callback implementation owning the browser task queues
 //! (`TimerQueue`, `FetchQueue`, `ConsoleQueue`).
 
 use std::cell::RefCell;
@@ -10,19 +10,19 @@ use crate::console::{ConsoleMessage, ConsoleQueue};
 use crate::fetch::{FetchQueue, FetchRequest};
 use crate::timers::TimerQueueHandle;
 
-/// Owns all JS -> Rust queues for a single [`crate::Page`] and implements
+/// Owns all JS -> Rust queues for a single execution environment and implements
 /// [`snowkite_v8::HostCallbacks`].
 #[derive(Default)]
-pub(crate) struct PageHost {
+pub(crate) struct TaskHost {
     timers: TimerQueueHandle,
     fetches: FetchQueue,
     console: ConsoleQueue,
 }
 
-pub(crate) type PageHostHandle = Rc<RefCell<PageHost>>;
+pub(crate) type TaskHostHandle = Rc<RefCell<TaskHost>>;
 
-impl PageHost {
-    pub(crate) fn new_handle() -> PageHostHandle {
+impl TaskHost {
+    pub(crate) fn new_handle() -> TaskHostHandle {
         Rc::new(RefCell::new(Self::default()))
     }
 
@@ -47,7 +47,7 @@ impl PageHost {
     }
 }
 
-impl HostCallbacks for PageHost {
+impl HostCallbacks for TaskHost {
     fn schedule_timer(&mut self, delay_ms: f64, repeat: bool) -> u32 {
         self.timers.borrow_mut().schedule(delay_ms, repeat)
     }

@@ -273,7 +273,7 @@ mod tests {
     fn dom_shim_timers_respect_delay_order_clear_intervals_and_microtasks() {
         let dom = snowkite_v8::DomHandle::new("<html><body></body></html>", "https://timers.test/");
         let initial_page_state = snowkite_v8::InitialPageState::for_url(dom.base_url());
-        let host = crate::host::PageHost::new_handle();
+        let host = crate::host::TaskHost::new_handle();
         let mut rt =
             snowkite_v8::JsRuntime::with_dom_shim(dom, &initial_page_state, host.clone()).unwrap();
 
