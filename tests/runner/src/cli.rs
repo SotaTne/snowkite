@@ -24,6 +24,13 @@ pub enum Command {
     /// Run upstream Web Platform Tests (WPT) in-process against Snowkite's runtime.
     Wpt(WptArgs),
 
+    /// Execute a bundled test file from stdin in a fresh Snowkite page.
+    Vitest {
+        /// URL assigned to the empty page without fetching it.
+        #[arg(long, default_value = "https://snowkite.test/")]
+        url: url::Url,
+    },
+
     /// Merge sharded JSON reports and render a Markdown/JSON summary.
     Summarize(SummarizeArgs),
 }
