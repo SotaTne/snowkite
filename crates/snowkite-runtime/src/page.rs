@@ -23,12 +23,54 @@ const DEFAULT_MAX_TIMER_TASKS: usize = 10_000;
 /// be open at once and used or dropped in any order.
 pub struct Page {
     url: Url,
-    pub(crate) execution: Execution<PageRuntime>,
+    execution: Execution<PageRuntime>,
 }
 
 impl TaskRuntime for PageRuntime {
     fn task_hooks(&mut self) -> snowkite_v8::TaskHooks<'_> {
         PageRuntime::task_hooks(self)
+    }
+}
+
+impl crate::event_loop::Environment for Page {
+    type Runtime = PageRuntime;
+
+    fn execution(&mut self) -> &mut Execution<PageRuntime> {
+        &mut self.execution
+    }
+
+    fn sync_state(&mut self, state: &mut impl StateProvider) -> RuntimeResult<()> {
+        Page::sync_state(self, state)
+    }
+
+    fn cookies_changed(&mut self, state: &impl StateProvider) -> RuntimeResult<()> {
+        self.refresh_cookie_string(state)
+    }
+
+    fn check_request(
+        &self,
+        destination: snowkite_v8::FetchDestination,
+        url: &Url,
+    ) -> Result<(), &'static str> {
+        if destination == snowkite_v8::FetchDestination::Iframe
+            && !crate::frame_policy::allows_url(url, &self.url.origin())
+        {
+            return Err("blocked iframe URL");
+        }
+        Ok(())
+    }
+
+    fn check_response(
+        &self,
+        destination: snowkite_v8::FetchDestination,
+        response: &snowkite_io::HttpResponse,
+    ) -> Result<(), &'static str> {
+        if destination == snowkite_v8::FetchDestination::Iframe
+            && !crate::frame_policy::allows_document(response)
+        {
+            return Err("blocked iframe document");
+        }
+        Ok(())
     }
 }
 
