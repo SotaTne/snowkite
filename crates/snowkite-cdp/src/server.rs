@@ -15,10 +15,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use snowkite_io::{Clock, HttpTransport};
 use snowkite_state::StateProvider;
+use snowkite_transport::Port;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
 
-use crate::connection::CdpConnection;
+use crate::{spawn_cdp, CdpConnection};
 
 const BROWSER_WS_PATH: &str = "/devtools/browser/snowkite";
 
@@ -36,11 +36,7 @@ struct DiscoveryVersion {
     web_socket_debugger_url: String,
 }
 
-type WorkerChannels = (
-    mpsc::UnboundedSender<String>,
-    mpsc::UnboundedReceiver<String>,
-);
-type SpawnWorkerFn = Arc<dyn Fn() -> WorkerChannels + Send + Sync>;
+type SpawnWorkerFn = Arc<dyn Fn() -> Port + Send + Sync>;
 
 #[derive(Clone)]
 struct ServerState {
@@ -149,30 +145,8 @@ where
 {
     let factory = Arc::new(make_connection);
     Arc::new(move || {
-        let (in_tx, mut in_rx) = mpsc::unbounded_channel::<String>();
-        let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
         let factory = Arc::clone(&factory);
-
-        std::thread::spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
-                return;
-            };
-            rt.block_on(async move {
-                let mut cdp = factory();
-                while let Some(raw) = in_rx.recv().await {
-                    for frame in cdp.handle_raw(&raw).await {
-                        if out_tx.send(frame.to_json_string()).is_err() {
-                            return;
-                        }
-                    }
-                }
-            });
-        });
-
-        (in_tx, out_rx)
+        spawn_cdp(move || factory())
     })
 }
 
@@ -191,29 +165,33 @@ async fn ws_upgrade(ws: WebSocketUpgrade, State(state): State<ServerState>) -> i
 }
 
 async fn handle_ws(socket: WebSocket, spawn_worker: SpawnWorkerFn) {
-    let (in_tx, mut out_rx) = spawn_worker();
+    let Port { tx, mut rx } = spawn_worker();
     let (mut ws_tx, mut ws_rx) = socket.split();
 
-    loop {
-        tokio::select! {
-            incoming = ws_rx.next() => match incoming {
-                Some(Ok(Message::Text(text))) => {
-                    if in_tx.send(text.to_string()).is_err() {
+    // Keep draining outgoing frames while the inbound queue is full.
+    let read = async {
+        while let Some(Ok(message)) = ws_rx.next().await {
+            match message {
+                Message::Text(text) => {
+                    if tx.send(text.to_string()).await.is_err() {
                         break;
                     }
                 }
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => {}
-            },
-            outgoing = out_rx.recv() => match outgoing {
-                Some(text) => {
-                    if ws_tx.send(Message::Text(text.into())).await.is_err() {
-                        break;
-                    }
-                }
-                None => break,
-            },
+                Message::Close(_) => break,
+                _ => {}
+            }
         }
+    };
+    let write = async {
+        while let Some(text) = rx.recv().await {
+            if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = read => {},
+        () = write => {},
     }
 }
 

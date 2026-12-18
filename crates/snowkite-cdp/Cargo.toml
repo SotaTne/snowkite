@@ -7,9 +7,15 @@ description = "Runtime-agnostic Chrome DevTools Protocol (CDP) session and domai
 
 [features]
 default = []
-server = ["dep:axum", "dep:futures-util", "dep:tokio"]
+transport = ["dep:snowkite-transport", "dep:tokio"]
+server = ["transport", "dep:axum", "dep:futures-util"]
+
+[[example]]
+name = "stdio"
+required-features = ["transport"]
 
 [dependencies]
+snowkite-transport = { path = "../snowkite-transport", optional = true }
 snowkite-control = { path = "../snowkite-control" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }

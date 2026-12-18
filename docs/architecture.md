@@ -20,7 +20,8 @@ snowkite/
 
 | クレート | 役割 |
 | --- | --- |
-| [`snowkite-cdp`](../crates/snowkite-cdp/) | Chrome DevTools Protocol のセッションと各ドメインのコマンドを処理します。`server` 機能で WebSocket サーバーと `/json/version` を提供します。 |
+| [`snowkite-cdp`](../crates/snowkite-cdp/) | Chrome DevTools Protocol のセッションと各ドメインのコマンドを処理します。`server` 機能で WebSocket サーバーと `/json/version` を提供します。`cargo run -p snowkite-cdp --features transport --example stdio` で標準入出力からも操作できます（1 行に 1 件の CDP JSON）。 |
+| [`snowkite-transport`](../crates/snowkite-transport/) | 外部操作用の双方向メッセージチャネルと標準入出力の接続を提供します。 |
 | [`snowkite-control`](../crates/snowkite-control/) | ページ遷移をまたいで操作対象の ID を維持し、ドキュメントを入れ替えます。 |
 | [`snowkite-runtime`](../crates/snowkite-runtime/) | HTTP ナビゲーション、Cookie の適用、ページスクリプトの実行、イベントループを組み立てます。 |
 | [`snowkite-v8`](../crates/snowkite-v8/) | V8 の JavaScript 実行環境を管理し、JavaScript から Kitesurf コアの DOM を操作するための橋渡しを提供します。 |
